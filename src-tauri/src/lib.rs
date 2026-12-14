@@ -1,0 +1,125 @@
+mod audio_capture;
+mod commands;
+mod hotkeys_bridge;
+mod protocol;
+mod tray;
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use directories::{ProjectDirs, UserDirs};
+use tauri::{Manager, WindowEvent};
+use voxbuffer_core::{AppSettings, RecorderEngine};
+
+use crate::audio_capture::AudioCaptureManager;
+use crate::hotkeys_bridge::sync_global_shortcuts;
+use crate::protocol::handle_voxaudio_request;
+use crate::tray::setup_tray;
+
+pub struct AppState {
+    pub settings: Mutex<AppSettings>,
+    pub config_path: PathBuf,
+    pub engine: RecorderEngine,
+    pub audio: AudioCaptureManager,
+    pub hotkeys_suspended: Mutex<bool>,
+}
+
+fn resolve_paths() -> (PathBuf, PathBuf) {
+    let config_dir = ProjectDirs::from("app", "voxbuffer", "VoxBuffer")
+        .map(|d| d.config_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(".voxbuffer"));
+
+    let default_output_dir = UserDirs::new()
+        .and_then(|u| u.audio_dir().map(|p| p.join("VoxBuffer")))
+        .or_else(|| UserDirs::new().and_then(|u| u.document_dir().map(|p| p.join("VoxBuffer"))))
+        .unwrap_or_else(|| config_dir.join("recordings"));
+
+    (config_dir.join("settings.json"), default_output_dir)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let (config_path, default_output_dir) = resolve_paths();
+    let settings = AppSettings::load_or_create(&config_path, &default_output_dir)
+        .unwrap_or_else(|_| AppSettings::with_default_output_dir(default_output_dir.clone()));
+
+    let _ = fs::create_dir_all(&settings.output_dir);
+    let engine = RecorderEngine::new(&settings, 48_000);
+
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init());
+
+    let engine_for_setup = engine.clone();
+    let settings_for_setup = settings.clone();
+    let config_path_for_setup = config_path.clone();
+
+    builder
+        .setup(move |app| {
+            let audio = AudioCaptureManager::start(
+                app.handle().clone(),
+                engine_for_setup.clone(),
+                &settings_for_setup,
+            );
+
+            let state = Arc::new(AppState {
+                settings: Mutex::new(settings_for_setup),
+                config_path: config_path_for_setup,
+                engine: engine_for_setup,
+                audio,
+                hotkeys_suspended: Mutex::new(false),
+            });
+
+            app.manage(state.clone());
+            setup_tray(app.handle())?;
+
+            // Hotkey registration may fail on headless X11/Wayland in dev VMs; do not abort launch.
+            if let Err(err) = sync_global_shortcuts(app.handle(), &state) {
+                eprintln!("[voxbuffer] Aviso ao registrar atalhos globais: {}", err);
+            }
+
+            Ok(())
+        })
+        .register_uri_scheme_protocol("voxaudio", |ctx, request| {
+            let state = ctx.app_handle().state::<Arc<AppState>>();
+            handle_voxaudio_request(state.inner(), request)
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.app_handle().state::<Arc<AppState>>();
+                let minimize = state.settings.lock().unwrap().minimize_to_tray;
+                if minimize {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_initial_state,
+            commands::list_audio_devices_cmd,
+            commands::list_sessions_cmd,
+            commands::get_session_cmd,
+            commands::get_engine_snapshot_cmd,
+            commands::save_buffer_only_cmd,
+            commands::start_continuous_cmd,
+            commands::stop_continuous_cmd,
+            commands::toggle_pause_cmd,
+            commands::capture_live_anchor_cmd,
+            commands::add_live_note_cmd,
+            commands::update_live_note_cmd,
+            commands::delete_live_note_cmd,
+            commands::add_session_note_cmd,
+            commands::update_session_note_cmd,
+            commands::delete_session_note_cmd,
+            commands::rename_session_cmd,
+            commands::delete_session_cmd,
+            commands::export_session_markdown_cmd,
+            commands::update_settings_cmd,
+            commands::suspend_hotkeys_cmd,
+            commands::open_session_folder_cmd,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running VoxBuffer");
+}

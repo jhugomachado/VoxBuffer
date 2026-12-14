@@ -1,0 +1,25 @@
+[package]
+name = "voxbuffer"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "voxbuffer_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+cpal = "0.15"
+crossbeam-channel = "0.5"
+directories = "5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+uuid = { version = "1", features = ["v4"] }
+voxbuffer-core = { path = "../crates/voxbuffer-core" }
