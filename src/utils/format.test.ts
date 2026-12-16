@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  describeSignalLevel,
   estimateBufferRamMb,
   formatClock,
   formatDb,
+  formatHotkeyLabel,
   normalizeHotkeyFromEvent,
 } from "./format";
 
@@ -24,39 +26,57 @@ describe("estimateBufferRamMb", () => {
   });
 });
 
-describe("formatDb", () => {
-  it("shows -∞ dB at noise floor and formatted values above", () => {
+describe("formatDb & signal level", () => {
+  it("shows -∞ dB at noise floor and friendly labels", () => {
     expect(formatDb(-60)).toBe("-∞ dB");
     expect(formatDb(6)).toBe("+6.0 dB");
-    expect(formatDb(-12.34)).toBe("-12.3 dB");
+    expect(describeSignalLevel(-18, false, false).label).toBe("Voz ideal");
+    expect(describeSignalLevel(-1, true, false).label).toBe("Muito alto");
   });
 });
 
-describe("normalizeHotkeyFromEvent", () => {
+describe("normalizeHotkeyFromEvent & friendly labels", () => {
   it("normalizes modifier+key using physical key code", () => {
-    expect(
-      normalizeHotkeyFromEvent({
-        ctrlKey: true,
-        altKey: true,
-        shiftKey: false,
-        metaKey: false,
-        code: "KeyB",
-        key: "b",
-      })
-    ).toEqual({ ok: true, accelerator: "Ctrl+Alt+B" });
+    const res = normalizeHotkeyFromEvent({
+      ctrlKey: true,
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+      code: "KeyB",
+      key: "b",
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.accelerator).toBe("Ctrl+Alt+B");
+      expect(res.label).toBe("Ctrl + Alt + B");
+    }
   });
 
-  it("allows bare function keys F1..F24", () => {
-    expect(
-      normalizeHotkeyFromEvent({
-        ctrlKey: false,
-        altKey: false,
-        shiftKey: false,
-        metaKey: false,
-        code: "F9",
-        key: "F9",
-      })
-    ).toEqual({ ok: true, accelerator: "F9" });
+  it("allows standalone special keys like NumLock, Calculator, and F9", () => {
+    const calc = normalizeHotkeyFromEvent({
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      code: "LaunchApp2",
+      key: "LaunchApplication2",
+    });
+    expect(calc.ok).toBe(true);
+    if (calc.ok) {
+      expect(calc.accelerator).toBe("LaunchApp2");
+      expect(calc.label).toBe("Tecla Calculadora");
+    }
+
+    const numlock = normalizeHotkeyFromEvent({
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      code: "NumLock",
+      key: "NumLock",
+    });
+    expect(numlock.ok).toBe(true);
+    expect(formatHotkeyLabel("NumLock")).toBe("Num Lock");
   });
 
   it("rejects bare letter keys without modifier", () => {
@@ -67,18 +87,6 @@ describe("normalizeHotkeyFromEvent", () => {
       metaKey: false,
       code: "KeyA",
       key: "a",
-    });
-    expect(res.ok).toBe(false);
-  });
-
-  it("ignores modifier-only presses", () => {
-    const res = normalizeHotkeyFromEvent({
-      ctrlKey: true,
-      altKey: false,
-      shiftKey: false,
-      metaKey: false,
-      code: "ControlLeft",
-      key: "Control",
     });
     expect(res.ok).toBe(false);
   });

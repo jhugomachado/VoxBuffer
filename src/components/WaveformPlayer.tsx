@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ArrowLeft,
   Download,
   FolderOpen,
   Pause,
@@ -21,7 +20,7 @@ interface WaveformPlayerProps {
   onTimeUpdate: (timeSec: number) => void;
   onRenameSession: (title: string) => void;
   onExportMarkdown: () => void;
-  onBackToLive: () => void;
+  onBackToLive?: () => void;
 }
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
@@ -33,7 +32,6 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
   onTimeUpdate,
   onRenameSession,
   onExportMarkdown,
-  onBackToLive,
 }) => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -319,22 +317,16 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
 
             <div className="player-meta">
               <span className={`mode-badge ${session.mode}`}>
-                {session.mode === "buffer_only"
-                  ? "Highlight (Buffer)"
-                  : "Buffer + Contínua"}
+                {session.mode === "buffer_only" ? "Highlight" : "Modo Reunião"}
               </span>
               <span>{formatDateShort(session.created_at)}</span>
               <span>·</span>
               <span className="mono">{formatClock(totalDuration)}</span>
-              <span>·</span>
-              <span className="mono">
-                {Math.round(session.sample_rate / 1000)} kHz
-              </span>
               {session.trigger_offset_sec !== null && (
                 <>
                   <span>·</span>
                   <span style={{ color: "var(--accent-amber)" }}>
-                    Transição em{" "}
+                    Início da reunião em{" "}
                     <span className="mono">
                       {formatClock(session.trigger_offset_sec)}
                     </span>
@@ -345,34 +337,26 @@ export const WaveformPlayer: React.FC<WaveformPlayerProps> = ({
           </div>
 
           <div className="player-actions">
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onExportMarkdown}
-              title="Exportar notas com timestamps para Markdown (.md)"
-            >
-              <Download size={14} />
-              <span>Exportar .md</span>
-            </button>
+            {session.mode === "continuous" && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={onExportMarkdown}
+                title="Exportar ata da reunião (.md)"
+              >
+                <Download size={14} />
+                <span>Exportar ata</span>
+              </button>
+            )}
 
             <button
               type="button"
               className="icon-btn"
               onClick={() => void voxApi.openSessionFolder(session.id)}
-              title="Abrir pasta com o arquivo WAV no Explorer"
+              title="Abrir local do arquivo"
             >
               <FolderOpen size={14} />
-              <span>Pasta</span>
-            </button>
-
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onBackToLive}
-              title="Voltar para a visualização do buffer ao vivo"
-            >
-              <ArrowLeft size={14} />
-              <span>Ao Vivo</span>
+              <span>Abrir pasta</span>
             </button>
           </div>
         </div>

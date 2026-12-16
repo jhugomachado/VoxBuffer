@@ -38,6 +38,7 @@ export interface TimestampedNote {
   text: string;
   created_at: string;
   updated_at: string;
+  is_marker?: boolean;
 }
 
 export interface DraftNoteStatus {
@@ -59,6 +60,7 @@ export interface RecordingSession {
   duration_sec: number;
   trigger_offset_sec: number | null;
   audio_file: string;
+  saved_path?: string | null;
   waveform_peaks: number[];
   notes: TimestampedNote[];
 }
@@ -104,6 +106,7 @@ export interface InitialAppState {
   devices: AudioDeviceInfo[];
   mic_error: string | null;
   active_device_name: string | null;
+  mic_monitoring: boolean;
 }
 
 export interface LiveAnchor {
@@ -124,6 +127,22 @@ export interface ActionFeedback {
   kind: ActionKind;
   message: string;
   session_id: string | null;
+  file_path?: string | null;
+}
+
+export interface HighlightPopupPayload {
+  file_name: string;
+  file_path: string;
+  folder_path: string;
+  duration_sec: number;
+  seq: number;
+}
+
+export interface KeyTestedPayload {
+  accelerator: string;
+  label: string;
+  allowed: boolean;
+  warning: string | null;
 }
 
 export const HOTKEY_METADATA: Record<
@@ -131,21 +150,22 @@ export const HOTKEY_METADATA: Record<
   { label: string; description: string }
 > = {
   save_buffer: {
-    label: "Salvar Buffer (Highlight)",
-    description: "Exporta os últimos X minutos do microfone sem interromper o buffer.",
+    label: "Salvar Highlight",
+    description:
+      "Salva os últimos minutos gravados e inicia imediatamente um novo tempo limpo.",
   },
   toggle_continuous_recording: {
-    label: "Salvar e Continuar / Parar",
+    label: "Modo Reunião (Iniciar / Encerrar)",
     description:
-      "Salva o buffer e grava continuamente até você pressionar novamente para parar.",
-  },
-  quick_note: {
-    label: "Nota Rápida com Timestamp",
-    description: "Traz o VoxBuffer para frente e trava o timestamp atual no editor.",
+      "Aproveita os últimos minutos e abre o bloco de notas para você escrever a ata.",
   },
   toggle_pause_buffer: {
     label: "Pausar / Retomar Microfone",
-    description: "Suspende ou retoma a captura contínua do buffer circular.",
+    description: "Interrompe ou retoma a escuta contínua do microfone.",
+  },
+  quick_note: {
+    label: "Focar na Ata (durante reunião)",
+    description: "Traz a janela da reunião para frente para continuar escrevendo.",
   },
 };
 

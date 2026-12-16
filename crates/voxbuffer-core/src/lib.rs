@@ -14,13 +14,14 @@ pub use engine::{
     TelemetryPayload,
 };
 pub use hotkeys::{
-    default_hotkeys, normalize_accelerator, validate_hotkey_map, HotkeyAction, HotkeyError,
+    default_hotkeys, is_single_key_allowed, normalize_accelerator, validate_hotkey_map,
+    HotkeyAction, HotkeyError,
 };
 pub use range_stream::{parse_range_header, read_file_range, RangeResult, DEFAULT_STREAM_CHUNK_BYTES};
 pub use ring_buffer::AudioRingBuffer;
 pub use session::{
     delete_session, export_notes_markdown, list_sessions, load_session, map_draft_notes_to_session,
-    save_session_metadata, validate_session_id, BufferDraftNote, RecordingMode, RecordingSession,
-    SessionError, TimestampedNote,
+    resolve_session_audio_path, save_session_metadata, validate_session_id, BufferDraftNote,
+    RecordingMode, RecordingSession, SessionError, TimestampedNote,
 };
 pub use wav_stream::{downsample_peaks, PeakAccumulator, StreamingWavWriter, WavSummary};

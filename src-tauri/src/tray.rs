@@ -14,20 +14,10 @@ pub struct TrayHandles {
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open_item = MenuItem::with_id(app, "open", "Abrir VoxBuffer", true, None::<&str>)?;
-    let save_buf_item = MenuItem::with_id(
-        app,
-        "save_buffer",
-        "Salvar Buffer (Highlight)",
-        true,
-        None::<&str>,
-    )?;
-    let toggle_cont_item = MenuItem::with_id(
-        app,
-        "toggle_continuous",
-        "Salvar e Continuar",
-        true,
-        None::<&str>,
-    )?;
+    let save_buf_item =
+        MenuItem::with_id(app, "save_buffer", "Salvar Highlight", true, None::<&str>)?;
+    let toggle_cont_item =
+        MenuItem::with_id(app, "toggle_continuous", "Modo Reunião", true, None::<&str>)?;
     let toggle_pause_item =
         MenuItem::with_id(app, "toggle_pause", "Pausar Microfone", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
@@ -55,7 +45,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("VoxBuffer — Buffer Contínuo Ativo")
+        .tooltip("VoxBuffer — Pronto para gravar")
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => {
                 if let Some(win) = app.get_webview_window("main") {
@@ -105,9 +95,9 @@ pub fn refresh_tray_labels(app: &AppHandle, state: EngineStateKind) {
 
     if let Ok(item) = handles.toggle_continuous.lock() {
         let label = if state == EngineStateKind::ContinuousRecording {
-            "Parar Gravação Contínua"
+            "Encerrar Reunião"
         } else {
-            "Salvar e Continuar"
+            "Modo Reunião"
         };
         let _ = item.set_text(label);
     }

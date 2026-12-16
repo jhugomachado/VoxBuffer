@@ -41,14 +41,13 @@ pub fn handle_voxaudio_request(
     }
 
     let output_dir = state.settings.lock().unwrap().output_dir.clone();
-    let wav_path = output_dir.join(session_id).join("audio.wav");
-    if !wav_path.exists() {
+    let Ok(wav_path) = voxbuffer_core::resolve_session_audio_path(&output_dir, session_id) else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
             .body(b"Audio not found".to_vec())
             .unwrap();
-    }
+    };
 
     let Ok(meta) = fs::metadata(&wav_path) else {
         return Response::builder()

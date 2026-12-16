@@ -4607,6 +4607,7 @@ dependencies = [
  "tauri-plugin-updater",
  "uuid",
  "voxbuffer-core",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

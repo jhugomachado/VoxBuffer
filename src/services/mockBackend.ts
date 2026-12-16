@@ -3,11 +3,12 @@ import {
   AppSettings,
   AudioDeviceInfo,
   DEFAULT_HOTKEYS,
-  DraftNoteStatus,
   EngineSnapshot,
   EngineStateKind,
+  HighlightPopupPayload,
   HotkeyAction,
   InitialAppState,
+  KeyTestedPayload,
   LiveAnchor,
   MeterReadings,
   RecordingSession,
@@ -66,7 +67,6 @@ function createPlayableWavBlob(durationSec: number, seed = 1): string {
   writeStr(36, "data");
   view.setUint32(40, dataBytes, true);
 
-  // Subtle speech-cadence warm tone so playback & seeking are clearly audible and distinguishable.
   const baseFreq = 165 + (seed % 5) * 28;
   for (let i = 0; i < totalSamples; i++) {
     const t = i / SYNTH_WAV_SR;
@@ -86,22 +86,25 @@ function createPlayableWavBlob(durationSec: number, seed = 1): string {
   return URL.createObjectURL(blob);
 }
 
+function formatHighlightFilename(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `VoxBuffer Highlight ${pad(date.getDate())}-${pad(
+    date.getMonth() + 1
+  )}-${date.getFullYear()} ${pad(date.getHours())}h${pad(
+    date.getMinutes()
+  )}m${pad(date.getSeconds())}s.wav`;
+}
+
 class MockVoxBufferBackend {
   private settings: AppSettings;
   private devices: AudioDeviceInfo[];
   private state: EngineStateKind = "buffering";
-  private totalSamplesWritten = 42 * MOCK_SAMPLE_RATE; // start with 42s already in buffer
+  private totalSamplesWritten = 42 * MOCK_SAMPLE_RATE;
   private bufferLenSamples = 42 * MOCK_SAMPLE_RATE;
   private continuousStartSamples = 0;
   private continuousTriggerOffsetSec = 0;
   private activeSession: RecordingSession | null = null;
   private sessions: RecordingSession[] = [];
-  private draftNotes: Array<{
-    id: string;
-    captured_at_sample: number;
-    text: string;
-    created_at: string;
-  }> = [];
   private livePeaks: number[] = generatePeaks(120, 3, 0.72);
   private lastMeter: MeterReadings = {
     rms_db: -24,
@@ -112,20 +115,25 @@ class MockVoxBufferBackend {
   };
   private audioUrls = new Map<string, string>();
   private hotkeysSuspended = false;
+  private micMonitoring = false;
+  private popupSeq = 1;
+  private lastHighlightPopup: HighlightPopupPayload | null = null;
 
   private telemetryListeners = new Set<Listener<TelemetryPayload>>();
   private sessionsListeners = new Set<Listener<void>>();
   private feedbackListeners = new Set<Listener<ActionFeedback>>();
   private focusNoteListeners = new Set<Listener<LiveAnchor>>();
   private settingsListeners = new Set<Listener<AppSettings>>();
+  private popupListeners = new Set<Listener<HighlightPopupPayload>>();
+  private keyTestedListeners = new Set<Listener<KeyTestedPayload>>();
 
   private tickCount = 0;
 
   constructor() {
     this.devices = [
       {
-        id: "Microfone Array (Realtek(R) Audio)",
-        name: "Microfone Array (Realtek(R) Audio)",
+        id: "Microfone do Notebook (Realtek Audio)",
+        name: "Microfone do Notebook (Realtek Audio)",
         is_default: true,
         sample_rate: 48_000,
         channels: 2,
@@ -135,13 +143,6 @@ class MockVoxBufferBackend {
         name: "Headset USB (Logitech H390)",
         is_default: false,
         sample_rate: 48_000,
-        channels: 1,
-      },
-      {
-        id: "Microfone Condensador (USB PnP)",
-        name: "Microfone Condensador (USB PnP)",
-        is_default: false,
-        sample_rate: 44_100,
         channels: 1,
       },
     ];
@@ -162,22 +163,24 @@ class MockVoxBufferBackend {
 
     const now = Date.now();
     const s1: RecordingSession = {
-      id: "20261214_111500_demo01",
-      title: "Alinhamento Sprint — Decisão de Arquitetura",
+      id: "reuniao_demo01",
+      title: "Reunião de Alinhamento — Produto",
       created_at: new Date(now - 3600 * 1000).toISOString(),
       mode: "continuous",
       sample_rate: 48_000,
       duration_sec: 168,
       trigger_offset_sec: 72,
       audio_file: "audio.wav",
+      saved_path: "C:\\Users\\Usuario\\Music\\VoxBuffer\\reuniao_demo01\\audio.wav",
       waveform_peaks: generatePeaks(220, 7, 0.9),
       notes: [
         {
-          id: "note_demo_1",
-          timestamp_sec: 28,
-          text: "Contexto levantado antes do trigger (ainda no buffer)",
-          created_at: new Date(now - 3550 * 1000).toISOString(),
-          updated_at: new Date(now - 3550 * 1000).toISOString(),
+          id: "marker_demo_1",
+          timestamp_sec: 72,
+          text: "Início do Modo Reunião (os 01:12 anteriores foram aproveitados automaticamente)",
+          created_at: new Date(now - 3528 * 1000).toISOString(),
+          updated_at: new Date(now - 3528 * 1000).toISOString(),
+          is_marker: true,
         },
         {
           id: "note_demo_2",
@@ -185,36 +188,32 @@ class MockVoxBufferBackend {
           text: "Definido prazo de entrega para sexta-feira às 16h",
           created_at: new Date(now - 3500 * 1000).toISOString(),
           updated_at: new Date(now - 3500 * 1000).toISOString(),
+          is_marker: false,
         },
         {
           id: "note_demo_3",
           timestamp_sec: 132,
-          text: "Ação: enviar ata resumida para o time de produto",
+          text: "Enviar ata resumida para o time de operações",
           created_at: new Date(now - 3450 * 1000).toISOString(),
           updated_at: new Date(now - 3450 * 1000).toISOString(),
+          is_marker: false,
         },
       ],
     };
 
     const s2: RecordingSession = {
-      id: "20261214_094000_demo02",
-      title: "Highlight — Requisitos do Cliente",
+      id: "hl_demo02",
+      title: "VoxBuffer Highlight 16-12-2026 09h40m00s",
       created_at: new Date(now - 7200 * 1000).toISOString(),
       mode: "buffer_only",
       sample_rate: 48_000,
       duration_sec: 95,
       trigger_offset_sec: null,
-      audio_file: "audio.wav",
+      audio_file: "VoxBuffer Highlight 16-12-2026 09h40m00s.wav",
+      saved_path:
+        "C:\\Users\\Usuario\\Music\\VoxBuffer\\VoxBuffer Highlight 16-12-2026 09h40m00s.wav",
       waveform_peaks: generatePeaks(160, 12, 0.85),
-      notes: [
-        {
-          id: "note_demo_4",
-          timestamp_sec: 41,
-          text: "Cliente pediu suporte a atalhos personalizados no Windows",
-          created_at: new Date(now - 7150 * 1000).toISOString(),
-          updated_at: new Date(now - 7150 * 1000).toISOString(),
-        },
-      ],
+      notes: [],
     };
 
     this.sessions = [s1, s2];
@@ -239,7 +238,6 @@ class MockVoxBufferBackend {
         this.bufferLenSamples + dtSamples
       );
 
-      // Realistic voice-like RMS/Peak simulation affected by gain_db and soft_limiter
       const t = this.tickCount * 0.05;
       const speechActivity =
         0.18 +
@@ -312,23 +310,26 @@ class MockVoxBufferBackend {
       const s = this.saveBufferOnly();
       this.emitFeedback({
         kind: "buffer_saved",
-        message: `Highlight salvo: ${s.title}`,
+        message: `Highlight salvo: ${s.audio_file}`,
         session_id: s.id,
+        file_path: s.saved_path ?? null,
       });
     } else if (action === "toggle_continuous_recording") {
       if (this.state === "continuous_recording") {
         const s = this.stopContinuous();
         this.emitFeedback({
           kind: "continuous_stopped",
-          message: `Gravação finalizada: ${s.title}`,
+          message: `Reunião encerrada: ${s.title}`,
           session_id: s.id,
+          file_path: s.saved_path ?? null,
         });
       } else {
         const s = this.startContinuous();
         this.emitFeedback({
           kind: "continuous_started",
-          message: "Buffer salvo — gravação contínua iniciada",
+          message: "Modo Reunião iniciado",
           session_id: s.id,
+          file_path: s.saved_path ?? null,
         });
       }
     } else if (action === "quick_note") {
@@ -338,7 +339,7 @@ class MockVoxBufferBackend {
       const st = this.togglePause();
       this.emitFeedback({
         kind: st === "paused" ? "mic_paused" : "mic_resumed",
-        message: st === "paused" ? "Buffer em pausa" : "Buffer retomado",
+        message: st === "paused" ? "Microfone pausado" : "Microfone retomado",
         session_id: null,
       });
     }
@@ -393,6 +394,7 @@ class MockVoxBufferBackend {
       devices: [...this.devices],
       mic_error: null,
       active_device_name: this.activeDeviceName(),
+      mic_monitoring: this.micMonitoring,
     };
   }
 
@@ -410,34 +412,15 @@ class MockVoxBufferBackend {
 
   getSession(id: string): RecordingSession {
     const found = this.sessions.find((s) => s.id === id);
-    if (!found) throw new Error(`Sessão não encontrada: ${id}`);
-    return { ...found, notes: [...found.notes], waveform_peaks: [...found.waveform_peaks] };
+    if (!found) throw new Error(`Gravação não encontrada: ${id}`);
+    return {
+      ...found,
+      notes: [...found.notes],
+      waveform_peaks: [...found.waveform_peaks],
+    };
   }
 
   getEngineSnapshot(): EngineSnapshot {
-    const startSample = this.totalSamplesWritten - this.bufferLenSamples;
-    const draftStatuses: DraftNoteStatus[] =
-      this.state === "continuous_recording"
-        ? []
-        : this.draftNotes.map((d) => {
-            const inBuf = d.captured_at_sample >= startSample;
-            const offset = inBuf
-              ? (d.captured_at_sample - startSample) / MOCK_SAMPLE_RATE
-              : 0;
-            const age =
-              (this.totalSamplesWritten - d.captured_at_sample) /
-              MOCK_SAMPLE_RATE;
-            return {
-              id: d.id,
-              text: d.text,
-              created_at: d.created_at,
-              captured_at_sample: d.captured_at_sample,
-              offset_from_buffer_start_sec: Math.round(offset * 100) / 100,
-              age_sec: Math.round(age * 100) / 100,
-              in_buffer: inBuf,
-            };
-          });
-
     const t = this.getTelemetryPayload();
     return {
       state: t.state,
@@ -449,104 +432,108 @@ class MockVoxBufferBackend {
       active_session: this.activeSession
         ? { ...this.activeSession, notes: [...this.activeSession.notes] }
         : null,
-      draft_notes: draftStatuses,
+      draft_notes: [],
       live_peaks: t.live_peaks,
       meter: t.meter,
     };
   }
 
   saveBufferOnly(): RecordingSession {
-    const filledSec = Math.max(2, Math.round(this.bufferLenSamples / MOCK_SAMPLE_RATE));
-    const startSample = this.totalSamplesWritten - this.bufferLenSamples;
-    const id = makeId("hl");
-    const nowIso = new Date().toISOString();
-    const d = new Date();
-    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const filledSec = Math.max(
+      1,
+      Math.round(this.bufferLenSamples / MOCK_SAMPLE_RATE)
+    );
+    // Immediately reset buffer to start fresh right away
+    this.bufferLenSamples = 0;
 
-    let notes: TimestampedNote[] = [];
-    if (this.state === "continuous_recording" && this.activeSession) {
-      const winStart = Math.max(0, this.activeSession.duration_sec - filledSec);
-      notes = this.activeSession.notes
-        .filter((n) => n.timestamp_sec >= winStart)
-        .map((n) => ({
-          ...n,
-          timestamp_sec: Math.round((n.timestamp_sec - winStart) * 100) / 100,
-        }));
-    } else {
-      notes = this.draftNotes
-        .filter((n) => n.captured_at_sample >= startSample)
-        .map((n) => ({
-          id: n.id,
-          timestamp_sec:
-            Math.round(
-              ((n.captured_at_sample - startSample) / MOCK_SAMPLE_RATE) * 100
-            ) / 100,
-          text: n.text,
-          created_at: n.created_at,
-          updated_at: n.created_at,
-        }))
-        .sort((a, b) => a.timestamp_sec - b.timestamp_sec);
-    }
+    const now = new Date();
+    const fileName = formatHighlightFilename(now);
+    const title = fileName.replace(/\.wav$/i, "");
+    const savedPath = `${this.settings.output_dir}\\${fileName}`;
+    const id = makeId("hl");
 
     const session: RecordingSession = {
       id,
-      title: `Highlight ${hm}`,
-      created_at: nowIso,
+      title,
+      created_at: now.toISOString(),
       mode: "buffer_only",
       sample_rate: MOCK_SAMPLE_RATE,
       duration_sec: filledSec,
       trigger_offset_sec: null,
-      audio_file: "audio.wav",
-      waveform_peaks: generatePeaks(Math.min(400, Math.max(80, filledSec * 3)), Date.now() % 20),
-      notes,
+      audio_file: fileName,
+      saved_path: savedPath,
+      waveform_peaks: generatePeaks(
+        Math.min(400, Math.max(80, filledSec * 3)),
+        Date.now() % 20
+      ),
+      notes: [],
     };
 
     this.audioUrls.set(id, createPlayableWavBlob(filledSec, Date.now() % 7));
     this.sessions = [session, ...this.sessions];
+
+    const popup: HighlightPopupPayload = {
+      file_name: fileName,
+      file_path: savedPath,
+      folder_path: this.settings.output_dir,
+      duration_sec: filledSec,
+      seq: this.popupSeq++,
+    };
+    this.lastHighlightPopup = popup;
+    this.popupListeners.forEach((cb) => cb(popup));
+
     this.emitSessionsChanged();
     return this.getSession(id);
   }
 
   startContinuous(): RecordingSession {
     if (this.state === "continuous_recording") {
-      throw new Error("Já existe uma gravação contínua em andamento");
+      throw new Error("Já existe uma reunião sendo gravada");
     }
-    const filledSec = Math.round((this.bufferLenSamples / MOCK_SAMPLE_RATE) * 100) / 100;
-    const startSample = this.totalSamplesWritten - this.bufferLenSamples;
-    const id = makeId("rec");
+    const filledSec =
+      Math.round((this.bufferLenSamples / MOCK_SAMPLE_RATE) * 100) / 100;
+    const id = makeId("reuniao");
     const d = new Date();
-    const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const title = `Reunião ${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(
+      d.getHours()
+    )}:${pad(d.getMinutes())}`;
+    const nowIso = d.toISOString();
 
-    const mappedNotes: TimestampedNote[] = this.draftNotes
-      .filter((n) => n.captured_at_sample >= startSample)
-      .map((n) => ({
-        id: n.id,
-        timestamp_sec:
-          Math.round(
-            ((n.captured_at_sample - startSample) / MOCK_SAMPLE_RATE) * 100
-          ) / 100,
-        text: n.text,
-        created_at: n.created_at,
-        updated_at: n.created_at,
-      }))
-      .sort((a, b) => a.timestamp_sec - b.timestamp_sec);
-
-    this.draftNotes = [];
     this.continuousStartSamples = this.totalSamplesWritten;
     this.continuousTriggerOffsetSec = filledSec;
     this.state = "continuous_recording";
 
+    const markerText =
+      filledSec >= 1
+        ? `Início do Modo Reunião (os ${formatClock(
+            filledSec
+          )} anteriores foram aproveitados automaticamente)`
+        : "Início do Modo Reunião";
+
+    const initialNotes: TimestampedNote[] = [
+      {
+        id: makeId("marker"),
+        timestamp_sec: filledSec,
+        text: markerText,
+        created_at: nowIso,
+        updated_at: nowIso,
+        is_marker: true,
+      },
+    ];
+
     const session: RecordingSession = {
       id,
-      title: `Reunião ${hm}`,
-      created_at: new Date().toISOString(),
+      title,
+      created_at: nowIso,
       mode: "continuous",
       sample_rate: MOCK_SAMPLE_RATE,
       duration_sec: filledSec,
       trigger_offset_sec: filledSec,
       audio_file: "audio.wav",
+      saved_path: `${this.settings.output_dir}\\${id}\\audio.wav`,
       waveform_peaks: [],
-      notes: mappedNotes,
+      notes: initialNotes,
     };
 
     this.activeSession = session;
@@ -557,7 +544,7 @@ class MockVoxBufferBackend {
 
   stopContinuous(): RecordingSession {
     if (this.state !== "continuous_recording" || !this.activeSession) {
-      throw new Error("Nenhuma gravação contínua em andamento");
+      throw new Error("Nenhuma reunião em andamento");
     }
     const contSec =
       (this.totalSamplesWritten - this.continuousStartSamples) /
@@ -585,6 +572,7 @@ class MockVoxBufferBackend {
       s.id === finalized.id ? finalized : s
     );
     this.activeSession = null;
+    this.bufferLenSamples = 0;
     this.state = "buffering";
     this.emitSessionsChanged();
     return this.getSession(finalized.id);
@@ -592,7 +580,7 @@ class MockVoxBufferBackend {
 
   togglePause(): EngineStateKind {
     if (this.state === "continuous_recording") {
-      throw new Error("Pare a gravação contínua antes de pausar");
+      throw new Error("Encerre a reunião antes de pausar o microfone");
     }
     this.state = this.state === "paused" ? "buffering" : "paused";
     return this.state;
@@ -609,9 +597,21 @@ class MockVoxBufferBackend {
     };
   }
 
+  renameActiveSession(title: string): EngineSnapshot {
+    const clean = title.trim();
+    if (clean && this.activeSession) {
+      this.activeSession.title = clean;
+      this.sessions = this.sessions.map((s) =>
+        s.id === this.activeSession!.id ? { ...this.activeSession! } : s
+      );
+      this.emitSessionsChanged();
+    }
+    return this.getEngineSnapshot();
+  }
+
   addLiveNote(
     text: string,
-    anchorSample?: number,
+    _anchorSample?: number,
     targetElapsedSec?: number
   ): EngineSnapshot {
     const clean = text.trim();
@@ -620,16 +620,14 @@ class MockVoxBufferBackend {
 
     if (this.state === "continuous_recording" && this.activeSession) {
       const maxDur = this.activeSession.duration_sec;
-      const ts = Math.max(
-        0,
-        Math.min(maxDur, targetElapsedSec ?? maxDur)
-      );
+      const ts = Math.max(0, Math.min(maxDur, targetElapsedSec ?? maxDur));
       this.activeSession.notes.push({
         id: makeId("note"),
         timestamp_sec: Math.round(ts * 100) / 100,
         text: clean,
         created_at: now,
         updated_at: now,
+        is_marker: false,
       });
       this.activeSession.notes.sort(
         (a, b) => a.timestamp_sec - b.timestamp_sec
@@ -640,17 +638,6 @@ class MockVoxBufferBackend {
           : s
       );
       this.emitSessionsChanged();
-    } else {
-      const captured = Math.min(
-        this.totalSamplesWritten,
-        anchorSample ?? this.totalSamplesWritten
-      );
-      this.draftNotes.push({
-        id: makeId("draft"),
-        captured_at_sample: captured,
-        text: clean,
-        created_at: now,
-      });
     }
 
     return this.getEngineSnapshot();
@@ -667,10 +654,6 @@ class MockVoxBufferBackend {
       this.sessions = this.sessions.map((s) =>
         s.id === this.activeSession!.id ? { ...this.activeSession! } : s
       );
-    } else {
-      this.draftNotes = this.draftNotes.map((d) =>
-        d.id === noteId ? { ...d, text: clean } : d
-      );
     }
     return this.getEngineSnapshot();
   }
@@ -683,8 +666,6 @@ class MockVoxBufferBackend {
       this.sessions = this.sessions.map((s) =>
         s.id === this.activeSession!.id ? { ...this.activeSession! } : s
       );
-    } else {
-      this.draftNotes = this.draftNotes.filter((d) => d.id !== noteId);
     }
     return this.getEngineSnapshot();
   }
@@ -695,9 +676,9 @@ class MockVoxBufferBackend {
     text: string
   ): RecordingSession {
     const clean = text.trim();
-    if (!clean) throw new Error("Texto da nota vazio");
+    if (!clean) throw new Error("Texto da anotação vazio");
     const target = this.sessions.find((s) => s.id === sessionId);
-    if (!target) throw new Error("Sessão não encontrada");
+    if (!target) throw new Error("Gravação não encontrada");
     const now = new Date().toISOString();
     target.notes.push({
       id: makeId("note"),
@@ -708,6 +689,7 @@ class MockVoxBufferBackend {
       text: clean,
       created_at: now,
       updated_at: now,
+      is_marker: false,
     });
     target.notes.sort((a, b) => a.timestamp_sec - b.timestamp_sec);
     this.emitSessionsChanged();
@@ -721,7 +703,7 @@ class MockVoxBufferBackend {
     timestampSec?: number
   ): RecordingSession {
     const target = this.sessions.find((s) => s.id === sessionId);
-    if (!target) throw new Error("Sessão não encontrada");
+    if (!target) throw new Error("Gravação não encontrada");
     target.notes = target.notes.map((n) =>
       n.id === noteId
         ? {
@@ -745,7 +727,7 @@ class MockVoxBufferBackend {
 
   deleteSessionNote(sessionId: string, noteId: string): RecordingSession {
     const target = this.sessions.find((s) => s.id === sessionId);
-    if (!target) throw new Error("Sessão não encontrada");
+    if (!target) throw new Error("Gravação não encontrada");
     target.notes = target.notes.filter((n) => n.id !== noteId);
     this.emitSessionsChanged();
     return this.getSession(sessionId);
@@ -755,7 +737,7 @@ class MockVoxBufferBackend {
     const clean = title.trim();
     if (!clean) throw new Error("Título inválido");
     const target = this.sessions.find((s) => s.id === sessionId);
-    if (!target) throw new Error("Sessão não encontrada");
+    if (!target) throw new Error("Gravação não encontrada");
     target.title = clean;
     this.emitSessionsChanged();
     return this.getSession(sessionId);
@@ -763,7 +745,7 @@ class MockVoxBufferBackend {
 
   deleteSession(sessionId: string): void {
     if (this.activeSession?.id === sessionId) {
-      throw new Error("Não é possível excluir a gravação em andamento");
+      throw new Error("Não é possível excluir a reunião em andamento");
     }
     this.sessions = this.sessions.filter((s) => s.id !== sessionId);
     const url = this.audioUrls.get(sessionId);
@@ -779,24 +761,24 @@ class MockVoxBufferBackend {
     const lines = [
       `# ${s.title}`,
       "",
-      `- **Modo:** ${
-        s.mode === "buffer_only"
-          ? "Highlight (Buffer)"
-          : "Buffer + Gravação Contínua"
-      }`,
+      `- **Tipo:** ${s.mode === "buffer_only" ? "Highlight" : "Modo Reunião"}`,
       `- **Duração:** ${formatClock(s.duration_sec)}`,
     ];
     if (s.trigger_offset_sec !== null) {
       lines.push(
-        `- **Início da gravação contínua:** ${formatClock(s.trigger_offset_sec)}`
+        `- **Início do Modo Reunião:** ${formatClock(s.trigger_offset_sec)}`
       );
     }
-    lines.push("", "## Notas com Timestamp", "");
+    lines.push("", "## Ata / Anotações", "");
     if (s.notes.length === 0) {
-      lines.push("_Nenhuma nota registrada nesta gravação._");
+      lines.push("_Nenhuma anotação registrada nesta gravação._");
     } else {
       for (const n of s.notes) {
-        lines.push(`- **[${formatClock(n.timestamp_sec)}]** ${n.text}`);
+        if (n.is_marker) {
+          lines.push(`> **[${formatClock(n.timestamp_sec)}]** ${n.text}`, "");
+        } else {
+          lines.push(`- **[${formatClock(n.timestamp_sec)}]** ${n.text}`);
+        }
       }
     }
     return lines.join("\n");
@@ -807,11 +789,12 @@ class MockVoxBufferBackend {
       newSettings.selected_device_id !== this.settings.selected_device_id &&
       this.state === "continuous_recording"
     ) {
-      throw new Error(
-        "Pare a gravação contínua antes de trocar o microfone."
-      );
+      throw new Error("Encerre a reunião antes de trocar o microfone.");
     }
-    const clampedMin = Math.max(1, Math.min(60, Math.round(newSettings.buffer_minutes)));
+    const clampedMin = Math.max(
+      1,
+      Math.min(60, Math.round(newSettings.buffer_minutes))
+    );
     const maxSamples = clampedMin * 60 * MOCK_SAMPLE_RATE;
     this.bufferLenSamples = Math.min(this.bufferLenSamples, maxSamples);
 
@@ -827,6 +810,15 @@ class MockVoxBufferBackend {
 
   setHotkeysSuspended(suspended: boolean) {
     this.hotkeysSuspended = suspended;
+  }
+
+  setMicMonitoring(enabled: boolean): boolean {
+    this.micMonitoring = enabled;
+    return this.micMonitoring;
+  }
+
+  getLastHighlightPopup(): HighlightPopupPayload | null {
+    return this.lastHighlightPopup;
   }
 
   getAudioUrl(sessionId: string): string {
@@ -856,6 +848,16 @@ class MockVoxBufferBackend {
   onSettingsChanged(cb: Listener<AppSettings>): () => void {
     this.settingsListeners.add(cb);
     return () => this.settingsListeners.delete(cb);
+  }
+
+  onHighlightPopup(cb: Listener<HighlightPopupPayload>): () => void {
+    this.popupListeners.add(cb);
+    return () => this.popupListeners.delete(cb);
+  }
+
+  onKeyTested(cb: Listener<KeyTestedPayload>): () => void {
+    this.keyTestedListeners.add(cb);
+    return () => this.keyTestedListeners.delete(cb);
   }
 }
 

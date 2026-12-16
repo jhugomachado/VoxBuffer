@@ -1,5 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Download, FolderOpen, RefreshCw, RotateCcw, X } from "lucide-react";
+import {
+  Download,
+  FolderOpen,
+  Headphones,
+  Keyboard,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import { voxApi } from "../services/api";
 import {
   AppSettings,
@@ -8,16 +16,25 @@ import {
   EngineStateKind,
   HOTKEY_METADATA,
   HotkeyAction,
+  TelemetryPayload,
 } from "../types/voxbuffer";
-import { estimateBufferRamMb, formatDb } from "../utils/format";
-import { HotkeyRecorder } from "./HotkeyRecorder";
+import {
+  describeSignalLevel,
+  formatHotkeyLabel,
+  formatMicVolumeLabel,
+} from "../utils/format";
+import { KeyTesterModal } from "./KeyTesterModal";
 
 interface SettingsModalProps {
   settings: AppSettings;
   devices: AudioDeviceInfo[];
   engineState: EngineStateKind;
+  telemetry: TelemetryPayload;
+  micMonitoring: boolean;
   availableUpdateVersion: string | null;
   installingUpdate: boolean;
+  onToggleMonitoring: () => void;
+  onLiveGainPreview: (gainDb: number) => void;
   onCheckUpdate: () => Promise<{ available: boolean; version?: string }>;
   onInstallUpdate: () => void;
   onSave: (next: AppSettings) => Promise<void>;
@@ -29,16 +46,20 @@ type TabKey = "audio" | "hotkeys" | "general";
 const HOTKEY_ACTIONS: HotkeyAction[] = [
   "save_buffer",
   "toggle_continuous_recording",
-  "quick_note",
   "toggle_pause_buffer",
+  "quick_note",
 ];
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   devices,
   engineState,
+  telemetry,
+  micMonitoring,
   availableUpdateVersion,
   installingUpdate,
+  onToggleMonitoring,
+  onLiveGainPreview,
   onCheckUpdate,
   onInstallUpdate,
   onSave,
@@ -49,6 +70,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ...settings,
     hotkeys: { ...settings.hotkeys },
   }));
+  const [testingAction, setTestingAction] = useState<HotkeyAction | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [appVersion, setAppVersion] = useState("0.1.0");
@@ -59,27 +81,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void voxApi.getAppVersion().then(setAppVersion);
   }, []);
 
-  const isContinuous = engineState === "continuous_recording";
+  // Automatically disable mic monitoring when closing Settings to prevent accidental feedback
+  useEffect(() => {
+    return () => {
+      void voxApi.setMicMonitoring(false);
+    };
+  }, []);
 
-  const handleHotkeyChange = (action: HotkeyAction, nextAccel: string) => {
-    const duplicate = HOTKEY_ACTIONS.find(
-      (a) => a !== action && draft.hotkeys[a] === nextAccel
-    );
-    if (duplicate) {
-      setErrorMsg(
-        `O atalho "${nextAccel}" já está em uso por "${HOTKEY_METADATA[duplicate].label}".`
-      );
-      return;
-    }
-    setErrorMsg(null);
-    setDraft((prev) => ({
-      ...prev,
-      hotkeys: {
-        ...prev.hotkeys,
-        [action]: nextAccel,
-      },
-    }));
-  };
+  const isContinuous = engineState === "continuous_recording";
+  const signal = describeSignalLevel(
+    telemetry.meter.peak_db,
+    telemetry.meter.clipped,
+    telemetry.state === "paused"
+  );
+  const activeSegments = Math.round(
+    Math.max(0, Math.min(16, ((telemetry.meter.peak_db + 48) / 48) * 16))
+  );
 
   const handleSubmit = async () => {
     setSaving(true);
@@ -101,12 +118,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       aria-modal="true"
       aria-label="Configurações do VoxBuffer"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !testingAction) onClose();
       }}
     >
       <div className="modal-card">
         <div className="modal-header">
-          <h2>Configurações do VoxBuffer</h2>
+          <h2>Configurações</h2>
           <button
             type="button"
             className="icon-btn icon-only"
@@ -123,21 +140,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             className={`modal-tab ${tab === "audio" ? "active" : ""}`}
             onClick={() => setTab("audio")}
           >
-            Áudio e Buffer
+            Microfone e Tempo
           </button>
           <button
             type="button"
             className={`modal-tab ${tab === "hotkeys" ? "active" : ""}`}
             onClick={() => setTab("hotkeys")}
           >
-            Atalhos de Teclado
+            Teclas de Atalho
           </button>
           <button
             type="button"
             className={`modal-tab ${tab === "general" ? "active" : ""}`}
             onClick={() => setTab("general")}
           >
-            Geral e Aparência
+            Geral
           </button>
         </div>
 
@@ -148,10 +165,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <>
               <div className="field-group">
                 <label className="field-label" htmlFor="cfg-mic-select">
-                  <span>Microfone do Notebook / Entrada</span>
+                  <span>Qual microfone usar</span>
                   {isContinuous && (
                     <span style={{ color: "var(--accent-amber)", fontSize: "11px" }}>
-                      Bloqueado durante gravação contínua
+                      Encerre a reunião para trocar
                     </span>
                   )}
                 </label>
@@ -171,16 +188,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value="__default__">Padrão do Windows</option>
                   {devices.map((d) => (
                     <option key={d.id} value={d.id}>
-                      {d.name} ({Math.round(d.sample_rate / 1000)} kHz · {d.channels}ch)
+                      {d.name}
                     </option>
                   ))}
                 </select>
               </div>
 
+              {/* Real-time Mic Listen + Live Signal Calibration */}
+              <div className="mic-calibrate-box">
+                <div className="mic-calibrate-top">
+                  <div>
+                    <div className="field-label">Testar microfone ao vivo</div>
+                    <div className="field-help">
+                      Ouça sua voz em tempo real enquanto ajusta o volume (use
+                      fones para evitar microfonia).
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`icon-btn monitor-btn ${
+                      micMonitoring ? "active" : ""
+                    }`}
+                    onClick={onToggleMonitoring}
+                  >
+                    <Headphones size={14} />
+                    <span>
+                      {micMonitoring ? "Parar de ouvir" : "Ouvir microfone"}
+                    </span>
+                  </button>
+                </div>
+
+                <div className="fraps-vu-row" style={{ marginTop: "8px" }}>
+                  <div className="vu-bars compact-vu">
+                    {Array.from({ length: 16 }).map((_, idx) => {
+                      const on =
+                        telemetry.state !== "paused" && idx < activeSegments;
+                      const cls = !on
+                        ? "vu-seg"
+                        : idx >= 14
+                        ? "vu-seg on-red"
+                        : idx >= 11
+                        ? "vu-seg on-amber"
+                        : "vu-seg on-green";
+                      return <div key={idx} className={cls} />;
+                    })}
+                  </div>
+                  <span className={`signal-tag ${signal.tone}`}>
+                    {signal.label}
+                  </span>
+                </div>
+              </div>
+
               <div className="field-group">
                 <div className="field-label">
-                  <span>Ganho Digital do Microfone</span>
-                  <span className="mono">{formatDb(draft.gain_db)}</span>
+                  <span>Volume do Microfone</span>
+                  <span className="mono">{formatMicVolumeLabel(draft.gain_db)}</span>
                 </div>
                 <input
                   type="range"
@@ -188,25 +250,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   max={30}
                   step={0.5}
                   value={draft.gain_db}
-                  onChange={(e) =>
-                    setDraft((p) => ({
-                      ...p,
-                      gain_db: parseFloat(e.target.value),
-                    }))
-                  }
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value);
+                    setDraft((p) => ({ ...p, gain_db: val }));
+                    onLiveGainPreview(val);
+                  }}
                 />
                 <span className="field-help">
-                  Aumenta a sensibilidade para capturar vozes distantes em salas
-                  de reunião presenciais.
+                  Aumente se as pessoas na sala estiverem longe do notebook.
                 </span>
               </div>
 
               <div className="toggle-row">
                 <div>
-                  <div className="field-label">Soft-Knee Limiter (Anti-Clipagem)</div>
+                  <div className="field-label">Evitar voz estourada</div>
                   <div className="field-help">
-                    Comprime picos altos suavemente acima de -3 dBFS evitando
-                    distorção quando o ganho está alto.
+                    Protege automaticamente o áudio quando alguém fala muito alto
+                    perto do microfone.
                   </div>
                 </div>
                 <button
@@ -222,9 +282,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="toggle-row">
                 <div>
-                  <div className="field-label">Filtro Passa-Alta (80 Hz)</div>
+                  <div className="field-label">Reduzir ruído de fundo</div>
                   <div className="field-help">
-                    Reduz vibrações da mesa, ventilador do notebook e ar-condicionado.
+                    Diminui sons graves de ar-condicionado, ventilador do
+                    notebook e batidas na mesa.
                   </div>
                 </div>
                 <button
@@ -243,11 +304,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="field-group">
                 <div className="field-label">
-                  <span>Duração do Buffer Contínuo (Highlight)</span>
-                  <span className="mono">
-                    {draft.buffer_minutes} min (~
-                    {estimateBufferRamMb(draft.buffer_minutes)} MB RAM)
-                  </span>
+                  <span>Tempo salvo no Highlight</span>
+                  <span className="mono">{draft.buffer_minutes} minutos</span>
                 </div>
                 <input
                   type="range"
@@ -263,14 +321,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 />
                 <span className="field-help">
-                  Mantém os últimos {draft.buffer_minutes} minutos sempre prontos
-                  para salvar em memória circular.
+                  Sempre que você salvar um Highlight, os últimos{" "}
+                  {draft.buffer_minutes} minutos serão gravados no arquivo.
                 </span>
               </div>
 
               <div className="field-group">
                 <label className="field-label" htmlFor="cfg-output-dir">
-                  Pasta de Gravações
+                  Pasta onde salvar os arquivos
                 </label>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <input
@@ -306,24 +364,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === "hotkeys" && (
             <>
               <div className="field-help">
-                Clique em qualquer atalho e pressione a nova combinação no teclado.
-                Atalhos funcionam globalmente no Windows mesmo com o VoxBuffer na
-                bandeja.
+                Clique em uma tecla para abrir o{" "}
+                <strong>Testador de Tecla</strong>. Você pode usar teclas únicas
+                pouco usadas (como <strong>Calculadora</strong>,{" "}
+                <strong>Num Lock</strong>, <strong>Pause</strong> ou{" "}
+                <strong>F1–F12</strong>) ou combinações com Ctrl/Alt.
               </div>
 
               {HOTKEY_ACTIONS.map((action) => (
                 <div key={action} className="hotkey-row">
                   <div>
-                    <div className="field-label">{HOTKEY_METADATA[action].label}</div>
+                    <div className="field-label">
+                      {HOTKEY_METADATA[action].label}
+                    </div>
                     <div className="field-help">
                       {HOTKEY_METADATA[action].description}
                     </div>
                   </div>
-                  <HotkeyRecorder
-                    value={draft.hotkeys[action]}
-                    onChange={(accel) => handleHotkeyChange(action, accel)}
-                    onError={setErrorMsg}
-                  />
+                  <button
+                    type="button"
+                    className="hotkey-capture-btn"
+                    onClick={() => {
+                      setErrorMsg(null);
+                      setTestingAction(action);
+                    }}
+                  >
+                    <Keyboard size={12} style={{ marginRight: "6px", verticalAlign: "-1px" }} />
+                    {formatHotkeyLabel(draft.hotkeys[action])}
+                  </button>
                 </div>
               ))}
             </>
@@ -333,12 +401,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <>
               <div className="toggle-row">
                 <div>
-                  <div className="field-label">
-                    Iniciar junto com o Windows
-                  </div>
+                  <div className="field-label">Iniciar junto com o Windows</div>
                   <div className="field-help">
-                    Abre o VoxBuffer automaticamente ao ligar o PC, já em
-                    segundo plano na bandeja com o buffer ativo.
+                    Liga automaticamente com o computador, já em segundo plano
+                    perto do relógio.
                   </div>
                 </div>
                 <button
@@ -347,10 +413,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   aria-checked={draft.auto_start}
                   className={`switch ${draft.auto_start ? "checked" : ""}`}
                   onClick={() =>
-                    setDraft((p) => ({
-                      ...p,
-                      auto_start: !p.auto_start,
-                    }))
+                    setDraft((p) => ({ ...p, auto_start: !p.auto_start }))
                   }
                 />
               </div>
@@ -358,11 +421,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="toggle-row">
                 <div>
                   <div className="field-label">
-                    Minimizar para a bandeja ao fechar
+                    Continuar rodando ao fechar a janela
                   </div>
                   <div className="field-help">
-                    Mantém o buffer contínuo gravando em segundo plano perto do
-                    relógio do Windows.
+                    Mantém o VoxBuffer ativo perto do relógio do Windows para
+                    não perder nenhum momento.
                   </div>
                 </div>
                 <button
@@ -381,12 +444,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="toggle-row">
                 <div>
-                  <div className="field-label">
-                    Aviso discreto ao acionar atalhos
-                  </div>
+                  <div className="field-label">Som discreto de confirmação</div>
                   <div className="field-help">
-                    Exibe confirmação visual imediata quando um highlight ou
-                    gravação é iniciada.
+                    Emite um aviso sonoro bem suave ao salvar um Highlight ou
+                    iniciar uma reunião.
                   </div>
                 </div>
                 <button
@@ -405,7 +466,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="field-group">
                 <label className="field-label" htmlFor="cfg-theme">
-                  Tema da Interface
+                  Aparência
                 </label>
                 <select
                   id="cfg-theme"
@@ -418,8 +479,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }))
                   }
                 >
-                  <option value="dark">Escuro Estúdio</option>
-                  <option value="light">Claro Papel</option>
+                  <option value="dark">Escuro</option>
+                  <option value="light">Claro</option>
                 </select>
               </div>
 
@@ -435,7 +496,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {updateCheckMsg ??
                       (availableUpdateVersion
                         ? `Nova versão v${availableUpdateVersion} pronta para instalar.`
-                        : "Verifica novas versões publicadas no GitHub Releases.")}
+                        : "Verifica automaticamente novas versões no GitHub.")}
                   </div>
                 </div>
                 {availableUpdateVersion ? (
@@ -464,9 +525,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       try {
                         const res = await onCheckUpdate();
                         if (res.available && res.version) {
-                          setUpdateCheckMsg(
-                            `Versão v${res.version} encontrada!`
-                          );
+                          setUpdateCheckMsg(`Versão v${res.version} encontrada!`);
                         } else {
                           setUpdateCheckMsg("Você já está na versão mais recente.");
                         }
@@ -515,11 +574,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               disabled={saving}
               onClick={() => void handleSubmit()}
             >
-              {saving ? "Salvando..." : "Salvar Alterações"}
+              {saving ? "Salvando..." : "Salvar"}
             </button>
           </div>
         </div>
       </div>
+
+      {testingAction && (
+        <KeyTesterModal
+          actionLabel={HOTKEY_METADATA[testingAction].label}
+          currentAccelerator={draft.hotkeys[testingAction]}
+          usedByOthers={HOTKEY_ACTIONS.filter((a) => a !== testingAction).map(
+            (a) => ({
+              accelerator: draft.hotkeys[a],
+              label: HOTKEY_METADATA[a].label,
+            })
+          )}
+          onConfirm={(nextAccel) => {
+            setDraft((prev) => ({
+              ...prev,
+              hotkeys: {
+                ...prev.hotkeys,
+                [testingAction]: nextAccel,
+              },
+            }));
+            setTestingAction(null);
+          }}
+          onClose={() => setTestingAction(null)}
+        />
+      )}
     </div>
   );
 };

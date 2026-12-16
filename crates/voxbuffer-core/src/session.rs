@@ -32,6 +32,8 @@ pub struct TimestampedNote {
     pub text: String,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default)]
+    pub is_marker: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -52,9 +54,13 @@ pub struct RecordingSession {
     pub duration_sec: f64,
     pub trigger_offset_sec: Option<f64>,
     pub audio_file: String,
+    #[serde(default)]
+    pub saved_path: Option<String>,
     pub waveform_peaks: Vec<f32>,
     pub notes: Vec<TimestampedNote>,
 }
+
+pub const HIDDEN_META_DIR: &str = ".voxbuffer";
 
 pub fn validate_session_id(id: &str) -> bool {
     !id.is_empty()
@@ -71,10 +77,88 @@ pub fn session_dir(output_dir: &Path, session_id: &str) -> Result<PathBuf, Sessi
     Ok(output_dir.join(session_id))
 }
 
+fn hidden_highlight_meta_path(output_dir: &Path, session_id: &str) -> Result<PathBuf, SessionError> {
+    if !validate_session_id(session_id) {
+        return Err(SessionError::InvalidSessionId(session_id.to_string()));
+    }
+    Ok(output_dir
+        .join(HIDDEN_META_DIR)
+        .join(format!("{}.json", session_id)))
+}
+
+/// Builds a clean, Windows-safe filename directly in `output_dir`:
+/// `VoxBuffer Highlight DD-MM-YYYY HHhMMmSSs.wav`
+pub fn unique_highlight_wav_path(output_dir: &Path) -> PathBuf {
+    let stamp = Local::now().format("%d-%m-%Y %Hh%Mm%Ss");
+    let base = format!("VoxBuffer Highlight {}", stamp);
+    let candidate = output_dir.join(format!("{}.wav", base));
+    if !candidate.exists() {
+        return candidate;
+    }
+    for i in 2..=999 {
+        let next = output_dir.join(format!("{} ({}).wav", base, i));
+        if !next.exists() {
+            return next;
+        }
+    }
+    output_dir.join(format!("{} {}.wav", base, &uuid::Uuid::new_v4().simple().to_string()[..4]))
+}
+
+pub fn resolve_session_audio_path(
+    output_dir: &Path,
+    session_id: &str,
+) -> Result<PathBuf, SessionError> {
+    let session = load_session(output_dir, session_id)?;
+    if let Some(ref p) = session.saved_path {
+        let path = PathBuf::from(p);
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    let dir = session_dir(output_dir, session_id)?;
+    let nested = dir.join(&session.audio_file);
+    if nested.exists() {
+        return Ok(nested);
+    }
+    let direct = output_dir.join(&session.audio_file);
+    if direct.exists() {
+        return Ok(direct);
+    }
+    Err(SessionError::NotFound(session_id.to_string()))
+}
+
+pub fn save_highlight_metadata(
+    output_dir: &Path,
+    session: &RecordingSession,
+) -> Result<(), SessionError> {
+    let meta_path = hidden_highlight_meta_path(output_dir, &session.id)?;
+    if let Some(parent) = meta_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_path = meta_path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(session)?;
+    {
+        let mut f = File::create(&tmp_path)?;
+        f.write_all(&json)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp_path, &meta_path)?;
+    Ok(())
+}
+
 pub fn save_session_metadata(
     output_dir: &Path,
     session: &RecordingSession,
 ) -> Result<(), SessionError> {
+    // If this is a standalone highlight stored in output_dir root, persist metadata in .voxbuffer/
+    if session.mode == RecordingMode::BufferOnly {
+        let hidden = hidden_highlight_meta_path(output_dir, &session.id)?;
+        let legacy_dir = session_dir(output_dir, &session.id)?;
+        if hidden.exists() || !legacy_dir.exists() {
+            return save_highlight_metadata(output_dir, session);
+        }
+    }
+
     let dir = session_dir(output_dir, &session.id)?;
     fs::create_dir_all(&dir)?;
     let meta_path = dir.join("session.json");
@@ -90,13 +174,31 @@ pub fn save_session_metadata(
 }
 
 pub fn load_session(output_dir: &Path, session_id: &str) -> Result<RecordingSession, SessionError> {
+    let hidden = hidden_highlight_meta_path(output_dir, session_id)?;
+    if hidden.exists() {
+        let data = fs::read(hidden)?;
+        let mut session: RecordingSession = serde_json::from_slice(&data)?;
+        if session.saved_path.is_none() {
+            session.saved_path = Some(
+                output_dir
+                    .join(&session.audio_file)
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        return Ok(session);
+    }
+
     let dir = session_dir(output_dir, session_id)?;
     let meta_path = dir.join("session.json");
     if !meta_path.exists() {
         return Err(SessionError::NotFound(session_id.to_string()));
     }
     let data = fs::read(meta_path)?;
-    let session: RecordingSession = serde_json::from_slice(&data)?;
+    let mut session: RecordingSession = serde_json::from_slice(&data)?;
+    if session.saved_path.is_none() {
+        session.saved_path = Some(dir.join(&session.audio_file).to_string_lossy().to_string());
+    }
     Ok(session)
 }
 
@@ -105,6 +207,43 @@ pub fn list_sessions(output_dir: &Path) -> Result<Vec<RecordingSession>, Session
         return Ok(Vec::new());
     }
     let mut sessions = Vec::new();
+
+    // 1. Standalone highlights indexed in .voxbuffer/*.json
+    let hidden_dir = output_dir.join(HIDDEN_META_DIR);
+    if hidden_dir.exists() {
+        if let Ok(entries) = fs::read_dir(&hidden_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(bytes) = fs::read(&path) {
+                    if let Ok(mut session) = serde_json::from_slice::<RecordingSession>(&bytes) {
+                        if validate_session_id(&session.id) {
+                            let wav_exists = session
+                                .saved_path
+                                .as_ref()
+                                .map(|p| Path::new(p).exists())
+                                .unwrap_or_else(|| output_dir.join(&session.audio_file).exists());
+                            if wav_exists {
+                                if session.saved_path.is_none() {
+                                    session.saved_path = Some(
+                                        output_dir
+                                            .join(&session.audio_file)
+                                            .to_string_lossy()
+                                            .to_string(),
+                                    );
+                                }
+                                sessions.push(session);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Folder-based sessions (Reuniões + legacy highlights)
     for entry in fs::read_dir(output_dir)? {
         let entry = match entry {
             Ok(e) => e,
@@ -114,23 +253,49 @@ pub fn list_sessions(output_dir: &Path) -> Result<Vec<RecordingSession>, Session
         if !path.is_dir() {
             continue;
         }
+        if path.file_name().and_then(|n| n.to_str()) == Some(HIDDEN_META_DIR) {
+            continue;
+        }
         let meta_path = path.join("session.json");
         if !meta_path.exists() {
             continue;
         }
         if let Ok(bytes) = fs::read(&meta_path) {
-            if let Ok(session) = serde_json::from_slice::<RecordingSession>(&bytes) {
+            if let Ok(mut session) = serde_json::from_slice::<RecordingSession>(&bytes) {
                 if validate_session_id(&session.id) {
+                    if session.saved_path.is_none() {
+                        session.saved_path = Some(
+                            path.join(&session.audio_file)
+                                .to_string_lossy()
+                                .to_string(),
+                        );
+                    }
                     sessions.push(session);
                 }
             }
         }
     }
+
     sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
     Ok(sessions)
 }
 
 pub fn delete_session(output_dir: &Path, session_id: &str) -> Result<(), SessionError> {
+    let hidden = hidden_highlight_meta_path(output_dir, session_id)?;
+    if hidden.exists() {
+        if let Ok(bytes) = fs::read(&hidden) {
+            if let Ok(session) = serde_json::from_slice::<RecordingSession>(&bytes) {
+                if let Some(ref p) = session.saved_path {
+                    let _ = fs::remove_file(p);
+                } else {
+                    let _ = fs::remove_file(output_dir.join(&session.audio_file));
+                }
+            }
+        }
+        let _ = fs::remove_file(hidden);
+        return Ok(());
+    }
+
     let dir = session_dir(output_dir, session_id)?;
     if !dir.exists() {
         return Err(SessionError::NotFound(session_id.to_string()));
@@ -161,6 +326,7 @@ pub fn map_draft_notes_to_session(
                 text: d.text.clone(),
                 created_at: d.created_at.clone(),
                 updated_at: d.created_at.clone(),
+                is_marker: false,
             });
         } else {
             expired.push(d.clone());
@@ -197,27 +363,27 @@ pub fn export_notes_markdown(session: &RecordingSession) -> String {
         .unwrap_or_else(|_| session.created_at.clone());
 
     let mode_label = match session.mode {
-        RecordingMode::BufferOnly => "Highlight (Buffer)",
-        RecordingMode::Continuous => "Buffer + Gravação Contínua",
+        RecordingMode::BufferOnly => "Highlight",
+        RecordingMode::Continuous => "Modo Reunião",
     };
 
     out.push_str(&format!("- **Data:** {}\n", formatted_date));
-    out.push_str(&format!("- **Modo:** {}\n", mode_label));
+    out.push_str(&format!("- **Tipo:** {}\n", mode_label));
     out.push_str(&format!(
         "- **Duração:** {}\n",
         format_timestamp(session.duration_sec)
     ));
     if let Some(offset) = session.trigger_offset_sec {
         out.push_str(&format!(
-            "- **Início da gravação contínua:** {}\n",
+            "- **Início do Modo Reunião:** {}\n",
             format_timestamp(offset)
         ));
     }
     out.push_str(&format!("- **Arquivo de áudio:** `{}`\n\n", session.audio_file));
-    out.push_str("## Notas com Timestamp\n\n");
+    out.push_str("## Ata / Anotações\n\n");
 
     if session.notes.is_empty() {
-        out.push_str("_Nenhuma nota registrada nesta gravação._\n");
+        out.push_str("_Nenhuma anotação registrada nesta gravação._\n");
     } else {
         let mut sorted = session.notes.clone();
         sorted.sort_by(|a, b| {
@@ -226,11 +392,19 @@ pub fn export_notes_markdown(session: &RecordingSession) -> String {
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
         for note in sorted {
-            out.push_str(&format!(
-                "- **[{}]** {}\n",
-                format_timestamp(note.timestamp_sec),
-                note.text.replace('\n', "  \n  ")
-            ));
+            if note.is_marker {
+                out.push_str(&format!(
+                    "> **[{}]** {}\n\n",
+                    format_timestamp(note.timestamp_sec),
+                    note.text
+                ));
+            } else {
+                out.push_str(&format!(
+                    "- **[{}]** {}\n",
+                    format_timestamp(note.timestamp_sec),
+                    note.text.replace('\n', "  \n  ")
+                ));
+            }
         }
     }
 
@@ -244,9 +418,9 @@ pub fn generate_session_id() -> String {
 }
 
 pub fn default_session_title(mode: RecordingMode) -> String {
-    let now = Local::now().format("%d/%m %H:%M");
+    let now = Local::now().format("%d/%m/%Y %H:%M");
     match mode {
-        RecordingMode::BufferOnly => format!("Highlight {}", now),
+        RecordingMode::BufferOnly => format!("VoxBuffer Highlight {}", now),
         RecordingMode::Continuous => format!("Reunião {}", now),
     }
 }
@@ -307,6 +481,7 @@ mod tests {
             duration_sec: 125.0,
             trigger_offset_sec: Some(60.0),
             audio_file: "audio.wav".into(),
+            saved_path: None,
             waveform_peaks: vec![0.1, 0.5, 0.8],
             notes: vec![TimestampedNote {
                 id: "note1".into(),
@@ -314,12 +489,14 @@ mod tests {
                 text: "Definido escopo v1".into(),
                 created_at: "2026-12-14T12:01:12Z".into(),
                 updated_at: "2026-12-14T12:01:12Z".into(),
+                is_marker: false,
             }],
         };
 
         save_session_metadata(dir.path(), &session).unwrap();
         let loaded = load_session(dir.path(), &session.id).unwrap();
-        assert_eq!(loaded, session);
+        assert_eq!(loaded.id, session.id);
+        assert_eq!(loaded.notes, session.notes);
 
         let md = export_notes_markdown(&loaded);
         assert!(md.contains("[01:12]"));

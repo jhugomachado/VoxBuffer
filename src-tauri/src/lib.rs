@@ -1,6 +1,7 @@
 mod audio_capture;
 mod commands;
 mod hotkeys_bridge;
+mod popup;
 mod protocol;
 mod tray;
 
@@ -14,6 +15,7 @@ use voxbuffer_core::{AppSettings, RecorderEngine};
 
 use crate::audio_capture::AudioCaptureManager;
 use crate::hotkeys_bridge::sync_global_shortcuts;
+use crate::popup::HighlightPopupPayload;
 use crate::protocol::handle_voxaudio_request;
 use crate::tray::setup_tray;
 
@@ -23,6 +25,7 @@ pub struct AppState {
     pub engine: RecorderEngine,
     pub audio: AudioCaptureManager,
     pub hotkeys_suspended: Mutex<bool>,
+    pub last_highlight_popup: Mutex<Option<HighlightPopupPayload>>,
 }
 
 fn resolve_paths() -> (PathBuf, PathBuf) {
@@ -92,12 +95,12 @@ pub fn run() {
                 engine: engine_for_setup,
                 audio,
                 hotkeys_suspended: Mutex::new(false),
+                last_highlight_popup: Mutex::new(None),
             });
 
             app.manage(state.clone());
             setup_tray(app.handle())?;
 
-            // Hotkey registration may fail on headless X11/Wayland in dev VMs; do not abort launch.
             if let Err(err) = sync_global_shortcuts(app.handle(), &state) {
                 eprintln!("[voxbuffer] Aviso ao registrar atalhos globais: {}", err);
             }
@@ -110,11 +113,15 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.app_handle().state::<Arc<AppState>>();
-                let minimize = state.settings.lock().unwrap().minimize_to_tray;
-                if minimize {
-                    api.prevent_close();
-                    let _ = window.hide();
+                if window.label() == "main" {
+                    let state = window.app_handle().state::<Arc<AppState>>();
+                    // Always turn off mic monitoring when hiding/closing
+                    state.audio.set_monitoring(false);
+                    let minimize = state.settings.lock().unwrap().minimize_to_tray;
+                    if minimize {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
             }
         })
@@ -129,6 +136,7 @@ pub fn run() {
             commands::stop_continuous_cmd,
             commands::toggle_pause_cmd,
             commands::capture_live_anchor_cmd,
+            commands::rename_active_session_cmd,
             commands::add_live_note_cmd,
             commands::update_live_note_cmd,
             commands::delete_live_note_cmd,
@@ -140,6 +148,10 @@ pub fn run() {
             commands::export_session_markdown_cmd,
             commands::update_settings_cmd,
             commands::suspend_hotkeys_cmd,
+            commands::set_key_tester_active_cmd,
+            commands::set_mic_monitoring_cmd,
+            commands::get_last_highlight_popup_cmd,
+            commands::reveal_file_in_explorer_cmd,
             commands::open_session_folder_cmd,
         ])
         .run(tauri::generate_context!())

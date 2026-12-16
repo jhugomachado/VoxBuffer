@@ -11,7 +11,8 @@ use voxbuffer_core::{
 };
 
 use crate::audio_capture::{list_input_devices, AudioDeviceInfo};
-use crate::hotkeys_bridge::sync_global_shortcuts;
+use crate::hotkeys_bridge::{set_key_tester_active, sync_global_shortcuts};
+use crate::popup::{reveal_file_in_explorer, show_highlight_popup, HighlightPopupPayload};
 use crate::tray::refresh_tray_labels;
 use crate::AppState;
 
@@ -23,6 +24,7 @@ pub struct InitialAppState {
     pub devices: Vec<AudioDeviceInfo>,
     pub mic_error: Option<String>,
     pub active_device_name: Option<String>,
+    pub mic_monitoring: bool,
 }
 
 #[tauri::command]
@@ -32,6 +34,7 @@ pub fn get_initial_state(state: State<'_, Arc<AppState>>) -> Result<InitialAppSt
     let sessions = list_sessions(&settings.output_dir).map_err(|e| e.to_string())?;
     let devices = list_input_devices();
     let (mic_error, active_device_name) = state.audio.status.current();
+    let mic_monitoring = state.audio.is_monitoring();
 
     Ok(InitialAppState {
         settings,
@@ -40,6 +43,7 @@ pub fn get_initial_state(state: State<'_, Arc<AppState>>) -> Result<InitialAppSt
         devices,
         mic_error,
         active_device_name,
+        mic_monitoring,
     })
 }
 
@@ -74,6 +78,14 @@ pub fn save_buffer_only_cmd(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RecordingSession, String> {
     let session = state.engine.save_buffer_only().map_err(|e| e.to_string())?;
+    if let Some(ref path) = session.saved_path {
+        show_highlight_popup(
+            &app,
+            session.audio_file.clone(),
+            path.clone(),
+            session.duration_sec,
+        );
+    }
     let _ = app.emit("voxbuffer://sessions-changed", ());
     Ok(session)
 }
@@ -116,6 +128,20 @@ pub fn toggle_pause_cmd(
 #[tauri::command]
 pub fn capture_live_anchor_cmd(state: State<'_, Arc<AppState>>) -> LiveAnchor {
     state.engine.capture_live_anchor()
+}
+
+#[tauri::command]
+pub fn rename_active_session_cmd(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    title: String,
+) -> Result<EngineSnapshot, String> {
+    let snap = state
+        .engine
+        .rename_active_session(title)
+        .map_err(|e| e.to_string())?;
+    let _ = app.emit("voxbuffer://sessions-changed", ());
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -169,18 +195,20 @@ pub fn add_session_note_cmd(
 ) -> Result<RecordingSession, String> {
     let clean = text.trim().to_string();
     if clean.is_empty() {
-        return Err("Texto da nota não pode estar vazio".to_string());
+        return Err("Texto da anotação não pode estar vazio".to_string());
     }
     let output_dir = state.settings.lock().unwrap().output_dir.clone();
     let mut session = load_session(&output_dir, &session_id).map_err(|e| e.to_string())?;
     let now = chrono::Utc::now().to_rfc3339();
-    let clamped_ts = ((timestamp_sec.clamp(0.0, session.duration_sec.max(0.0))) * 100.0).round() / 100.0;
+    let clamped_ts =
+        ((timestamp_sec.clamp(0.0, session.duration_sec.max(0.0))) * 100.0).round() / 100.0;
     session.notes.push(TimestampedNote {
         id: uuid::Uuid::new_v4().to_string(),
         timestamp_sec: clamped_ts,
         text: clean,
         created_at: now.clone(),
         updated_at: now,
+        is_marker: false,
     });
     session.notes.sort_by(|a, b| {
         a.timestamp_sec
@@ -208,7 +236,7 @@ pub fn update_session_note_cmd(
         .notes
         .iter_mut()
         .find(|n| n.id == note_id)
-        .ok_or_else(|| "Nota não encontrada".to_string())?;
+        .ok_or_else(|| "Anotação não encontrada".to_string())?;
     note.text = text.trim().to_string();
     if let Some(ts) = timestamp_sec {
         note.timestamp_sec = (ts.clamp(0.0, max_dur) * 100.0).round() / 100.0;
@@ -266,7 +294,7 @@ pub fn delete_session_cmd(
 ) -> Result<(), String> {
     let snap = state.engine.snapshot();
     if snap.active_session.as_ref().map(|s| s.id.as_str()) == Some(session_id.as_str()) {
-        return Err("Não é possível excluir a gravação em andamento".to_string());
+        return Err("Não é possível excluir a reunião em andamento".to_string());
     }
     let output_dir = state.settings.lock().unwrap().output_dir.clone();
     delete_session(&output_dir, &session_id).map_err(|e| e.to_string())?;
@@ -302,7 +330,7 @@ pub fn update_settings_cmd(
     let hotkeys_changed = new_settings.hotkeys != prev.hotkeys;
 
     if device_changed && state.engine.snapshot().state == EngineStateKind::ContinuousRecording {
-        return Err("Pare a gravação contínua antes de trocar o microfone.".to_string());
+        return Err("Encerre a reunião antes de trocar o microfone.".to_string());
     }
 
     fs::create_dir_all(&new_settings.output_dir).map_err(|e| e.to_string())?;
@@ -356,19 +384,52 @@ pub fn suspend_hotkeys_cmd(
 }
 
 #[tauri::command]
+pub fn set_key_tester_active_cmd(app: AppHandle, active: bool) {
+    set_key_tester_active(&app, active);
+}
+
+#[tauri::command]
+pub fn set_mic_monitoring_cmd(state: State<'_, Arc<AppState>>, enabled: bool) -> bool {
+    state.audio.set_monitoring(enabled);
+    state.audio.is_monitoring()
+}
+
+#[tauri::command]
+pub fn get_last_highlight_popup_cmd(
+    state: State<'_, Arc<AppState>>,
+) -> Option<HighlightPopupPayload> {
+    state.last_highlight_popup.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn reveal_file_in_explorer_cmd(app: AppHandle, file_path: String) -> Result<(), String> {
+    reveal_file_in_explorer(&app, &file_path)
+}
+
+#[tauri::command]
 pub fn open_session_folder_cmd(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     session_id: Option<String>,
 ) -> Result<(), String> {
     let output_dir = state.settings.lock().unwrap().output_dir.clone();
-    let target = match session_id {
-        Some(id) => voxbuffer_core::session::session_dir(&output_dir, &id)
-            .map_err(|e| e.to_string())?,
-        None => output_dir,
-    };
-    fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+    if let Some(id) = session_id {
+        if let Ok(session) = load_session(&output_dir, &id) {
+            if let Some(ref saved_path) = session.saved_path {
+                return reveal_file_in_explorer(&app, saved_path);
+            }
+        }
+        let target =
+            voxbuffer_core::session::session_dir(&output_dir, &id).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        return app
+            .opener()
+            .open_path(target.to_string_lossy().to_string(), None::<&str>)
+            .map_err(|e| e.to_string());
+    }
+
+    fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
     app.opener()
-        .open_path(target.to_string_lossy().to_string(), None::<&str>)
+        .open_path(output_dir.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| e.to_string())
 }

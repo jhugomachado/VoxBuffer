@@ -1,6 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check } from "@tauri-apps/plugin-updater";
@@ -10,7 +11,9 @@ import {
   AudioDeviceInfo,
   EngineSnapshot,
   EngineStateKind,
+  HighlightPopupPayload,
   InitialAppState,
+  KeyTestedPayload,
   LiveAnchor,
   RecordingSession,
   TelemetryPayload,
@@ -18,10 +21,7 @@ import {
 import { mockBackend } from "./mockBackend";
 
 export function isTauriRuntime(): boolean {
-  return (
-    typeof window !== "undefined" &&
-    "__TAURI_INTERNALS__" in window
-  );
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
 export const voxApi = {
@@ -73,6 +73,11 @@ export const voxApi = {
   async captureLiveAnchor(): Promise<LiveAnchor> {
     if (!isTauriRuntime()) return mockBackend.captureLiveAnchor();
     return invoke<LiveAnchor>("capture_live_anchor_cmd");
+  },
+
+  async renameActiveSession(title: string): Promise<EngineSnapshot> {
+    if (!isTauriRuntime()) return mockBackend.renameActiveSession(title);
+    return invoke<EngineSnapshot>("rename_active_session_cmd", { title });
   },
 
   async addLiveNote(
@@ -197,10 +202,28 @@ export const voxApi = {
     return invoke<void>("suspend_hotkeys_cmd", { suspended });
   },
 
+  async setKeyTesterActive(active: boolean): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("set_key_tester_active_cmd", { active });
+  },
+
+  async setMicMonitoring(enabled: boolean): Promise<boolean> {
+    if (!isTauriRuntime()) return mockBackend.setMicMonitoring(enabled);
+    return invoke<boolean>("set_mic_monitoring_cmd", { enabled });
+  },
+
+  async getLastHighlightPopup(): Promise<HighlightPopupPayload | null> {
+    if (!isTauriRuntime()) return mockBackend.getLastHighlightPopup();
+    return invoke<HighlightPopupPayload | null>("get_last_highlight_popup_cmd");
+  },
+
+  async revealFileInExplorer(filePath: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    return invoke<void>("reveal_file_in_explorer_cmd", { filePath });
+  },
+
   async chooseOutputDirectory(currentPath: string): Promise<string | null> {
-    if (!isTauriRuntime()) {
-      return currentPath;
-    }
+    if (!isTauriRuntime()) return currentPath;
     const selected = await openDialog({
       directory: true,
       multiple: false,
@@ -215,6 +238,28 @@ export const voxApi = {
     return invoke<void>("open_session_folder_cmd", {
       sessionId: sessionId ?? null,
     });
+  },
+
+  async resizeWindow(width: number, height: number): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      const win = getCurrentWindow();
+      const maximized = await win.isMaximized();
+      if (!maximized) {
+        await win.setSize(new LogicalSize(width, height));
+      }
+    } catch {
+      // Ignore resize errors on restricted environments
+    }
+  },
+
+  async closeCurrentWindow(): Promise<void> {
+    if (!isTauriRuntime()) return;
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      // Ignore
+    }
   },
 
   getSessionAudioUrl(sessionId: string): string {
@@ -251,6 +296,24 @@ export const voxApi = {
   ): Promise<() => void> {
     if (!isTauriRuntime()) return mockBackend.onSettingsChanged(cb);
     return listen<AppSettings>("voxbuffer://settings-changed", (e) =>
+      cb(e.payload)
+    );
+  },
+
+  async onHighlightPopup(
+    cb: (payload: HighlightPopupPayload) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return mockBackend.onHighlightPopup(cb);
+    return listen<HighlightPopupPayload>("voxbuffer://highlight-popup", (e) =>
+      cb(e.payload)
+    );
+  },
+
+  async onKeyTested(
+    cb: (payload: KeyTestedPayload) => void
+  ): Promise<() => void> {
+    if (!isTauriRuntime()) return mockBackend.onKeyTested(cb);
+    return listen<KeyTestedPayload>("voxbuffer://key-tested", (e) =>
       cb(e.payload)
     );
   },

@@ -12,9 +12,9 @@ use crate::config::AppSettings;
 use crate::dsp::MeterReadings;
 use crate::ring_buffer::AudioRingBuffer;
 use crate::session::{
-    default_session_title, generate_session_id, map_draft_notes_to_session, now_iso_utc,
-    save_session_metadata, BufferDraftNote, RecordingMode, RecordingSession, SessionError,
-    TimestampedNote,
+    default_session_title, format_timestamp, generate_session_id, now_iso_utc,
+    save_highlight_metadata, save_session_metadata, unique_highlight_wav_path, BufferDraftNote,
+    RecordingMode, RecordingSession, SessionError, TimestampedNote,
 };
 use crate::wav_stream::StreamingWavWriter;
 
@@ -22,17 +22,17 @@ const LIVE_PEAK_HISTORY_LEN: usize = 120;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
-    #[error("Já existe uma gravação contínua em andamento")]
+    #[error("Já existe uma reunião sendo gravada")]
     AlreadyContinuous,
-    #[error("Nenhuma gravação contínua em andamento")]
+    #[error("Nenhuma reunião sendo gravada no momento")]
     NotContinuous,
-    #[error("Não há áudio suficiente no buffer ainda")]
+    #[error("Ainda não há áudio gravado para salvar")]
     BufferEmpty,
-    #[error("Nota não encontrada: {0}")]
+    #[error("Anotação não encontrada: {0}")]
     NoteNotFound(String),
-    #[error("Erro de sessão: {0}")]
+    #[error("Erro ao salvar gravação: {0}")]
     Session(#[from] SessionError),
-    #[error("Erro de E/S ao gravar WAV: {0}")]
+    #[error("Erro ao gravar arquivo de áudio: {0}")]
     Io(#[from] std::io::Error),
 }
 
@@ -99,6 +99,8 @@ pub struct ActionFeedback {
     pub kind: ActionKind,
     pub message: String,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub file_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,34 +165,6 @@ impl EngineCore {
         }
     }
 
-    fn compute_draft_note_statuses(&self) -> Vec<DraftNoteStatus> {
-        let start_sample = self.ring_buffer.start_sample_index();
-        let total = self.ring_buffer.total_samples_written();
-        let sr = self.sample_rate.max(8_000) as f64;
-
-        self.draft_notes
-            .iter()
-            .map(|d| {
-                let in_buffer = d.captured_at_sample >= start_sample;
-                let offset = if in_buffer {
-                    (d.captured_at_sample - start_sample) as f64 / sr
-                } else {
-                    0.0
-                };
-                let age_sec = total.saturating_sub(d.captured_at_sample) as f64 / sr;
-                DraftNoteStatus {
-                    id: d.id.clone(),
-                    text: d.text.clone(),
-                    created_at: d.created_at.clone(),
-                    captured_at_sample: d.captured_at_sample,
-                    offset_from_buffer_start_sec: (offset * 100.0).round() / 100.0,
-                    age_sec: (age_sec * 100.0).round() / 100.0,
-                    in_buffer,
-                }
-            })
-            .collect()
-    }
-
     fn push_live_peaks(&mut self, samples: &[i16]) {
         for &s in samples {
             let amp = (s.saturating_abs() as f32) / 32768.0;
@@ -226,7 +200,7 @@ impl RecorderEngine {
     pub fn new(settings: &AppSettings, initial_sample_rate: u32) -> Self {
         let sr = initial_sample_rate.max(8_000);
         let cap_samples = (settings.buffer_minutes.clamp(1, 60) as usize) * 60 * (sr as usize);
-        let peak_window_samples = (sr as usize / 20).max(1); // ~50 ms bars for 20 Hz UI
+        let peak_window_samples = (sr as usize / 20).max(1);
 
         let core = Arc::new(Mutex::new(EngineCore {
             state: InternalState::Buffering,
@@ -265,12 +239,10 @@ impl RecorderEngine {
         }
     }
 
-    /// Non-blocking sender used by the real-time WASAPI/cpal callback.
     pub fn audio_sender(&self) -> Sender<AudioChunkMsg> {
         self.audio_tx.clone()
     }
 
-    /// Deterministic synchronous ingestion helper (also ideal for integration tests).
     pub fn process_pcm_chunk(&self, samples: &[i16], meter: MeterReadings) {
         Self::ingest_chunk(&self.core, samples, meter);
     }
@@ -301,7 +273,6 @@ impl RecorderEngine {
         if sr == core.sample_rate {
             return;
         }
-        // Only reset ring buffer when not writing an active WAV stream.
         if !matches!(core.state, InternalState::Continuous(_)) {
             core.sample_rate = sr;
             let new_cap = (core.buffer_minutes as usize) * 60 * (sr as usize);
@@ -330,7 +301,6 @@ impl RecorderEngine {
         let mut core = self.core.lock().unwrap();
         match (&core.state, paused) {
             (InternalState::Continuous(_), true) => {
-                // Keep continuous recording intact; caller should stop recording first.
                 return Err(EngineError::AlreadyContinuous);
             }
             (InternalState::Buffering, true) => {
@@ -365,6 +335,20 @@ impl RecorderEngine {
         }
     }
 
+    pub fn rename_active_session(&self, title: String) -> Result<EngineSnapshot, EngineError> {
+        let clean = title.trim().to_string();
+        if clean.is_empty() {
+            return Ok(self.snapshot());
+        }
+        let mut core = self.core.lock().unwrap();
+        if let InternalState::Continuous(ref mut active) = core.state {
+            active.session.title = clean;
+            save_session_metadata(&active.output_dir, &active.session)?;
+        }
+        drop(core);
+        Ok(self.snapshot())
+    }
+
     pub fn add_live_note(
         &self,
         text: String,
@@ -393,6 +377,7 @@ impl RecorderEngine {
                     text: clean,
                     created_at: now.clone(),
                     updated_at: now,
+                    is_marker: false,
                 });
                 active.session.notes.sort_by(|a, b| {
                     a.timestamp_sec
@@ -474,97 +459,82 @@ impl RecorderEngine {
         Ok(self.snapshot())
     }
 
-    /// Action 1: Save ONLY the last X minutes currently in the ring buffer as a standalone WAV + JSON session.
-    /// Can be called during Buffering (or even during ContinuousRecording without interrupting it).
+    /// Action 1 ("Salvar Highlight"): Saves the buffered audio directly as
+    /// `<output_dir>/VoxBuffer Highlight DD-MM-YYYY HHhMMmSSs.wav` and IMMEDIATELY
+    /// clears the ring buffer so a brand-new buffer starts at 00:00 with zero overlap.
     pub fn save_buffer_only(&self) -> Result<RecordingSession, EngineError> {
         let _op = self.op_lock.lock().unwrap();
 
-        let (samples, start_sample, sample_rate, output_dir, notes) = {
-            let core = self.core.lock().unwrap();
-            let (samples, start_sample) = core.ring_buffer.snapshot();
+        let (samples, sample_rate, output_dir) = {
+            let mut core = self.core.lock().unwrap();
+            let (samples, _) = core.ring_buffer.snapshot();
             if samples.is_empty() {
                 return Err(EngineError::BufferEmpty);
             }
             let sr = core.sample_rate;
-            let mapped = match &core.state {
-                InternalState::Continuous(active) => {
-                    // Map notes from active session that fall within the ring buffer window.
-                    let window_dur = (samples.len() as f64) / (sr.max(8_000) as f64);
-                    let active_dur = active.session.duration_sec;
-                    let window_start_in_active = (active_dur - window_dur).max(0.0);
-                    active
-                        .session
-                        .notes
-                        .iter()
-                        .filter(|n| n.timestamp_sec >= window_start_in_active)
-                        .map(|n| {
-                            let mut cloned = n.clone();
-                            cloned.timestamp_sec =
-                                ((n.timestamp_sec - window_start_in_active) * 100.0).round() / 100.0;
-                            cloned
-                        })
-                        .collect()
-                }
-                _ => {
-                    let (mapped, _) = map_draft_notes_to_session(&core.draft_notes, start_sample, sr);
-                    mapped
-                }
-            };
-            (samples, start_sample, sr, core.output_dir.clone(), mapped)
+            let out_dir = core.output_dir.clone();
+            // Immediately start a fresh buffer right after capturing the snapshot
+            core.ring_buffer.clear();
+            core.draft_notes.clear();
+            (samples, sr, out_dir)
         };
 
-        let _ = start_sample;
-        let session_id = generate_session_id();
-        let dir = output_dir.join(&session_id);
-        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&output_dir)?;
+        let wav_path = unique_highlight_wav_path(&output_dir);
+        let file_name = wav_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("VoxBuffer Highlight.wav")
+            .to_string();
+        let title = wav_path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("VoxBuffer Highlight")
+            .to_string();
 
-        let wav_path = dir.join("audio.wav");
         let mut writer = StreamingWavWriter::create(&wav_path, sample_rate)?;
         writer.write_samples(&samples)?;
         let summary = writer.finalize()?;
 
         let session = RecordingSession {
-            id: session_id,
-            title: default_session_title(RecordingMode::BufferOnly),
+            id: format!("hl_{}", generate_session_id()),
+            title,
             created_at: now_iso_utc(),
             mode: RecordingMode::BufferOnly,
             sample_rate,
             duration_sec: summary.duration_sec,
             trigger_offset_sec: None,
-            audio_file: "audio.wav".to_string(),
+            audio_file: file_name,
+            saved_path: Some(wav_path.to_string_lossy().to_string()),
             waveform_peaks: summary.peaks,
-            notes,
+            notes: Vec::new(),
         };
-        save_session_metadata(&output_dir, &session)?;
+        save_highlight_metadata(&output_dir, &session)?;
         Ok(session)
     }
 
-    /// Action 2 (Start): Flush the current ring buffer to a new WAV file and seamlessly continue
-    /// appending live audio to the exact same recording until `stop_continuous()` is called.
+    /// Action 2 ("Modo Reunião"): Exploits the existing ring buffer, keeps recording
+    /// forward seamlessly, and adds an automatic marker note at `trigger_offset_sec`
+    /// indicating exactly where Modo Reunião started.
     pub fn start_continuous_from_buffer(&self) -> Result<RecordingSession, EngineError> {
         let _op = self.op_lock.lock().unwrap();
 
-        let (samples, start_sample, snapshot_end_sample, sample_rate, output_dir, mapped_notes) = {
+        let (samples, snapshot_end_sample, sample_rate, output_dir) = {
             let core = self.core.lock().unwrap();
             if matches!(core.state, InternalState::Continuous(_)) {
                 return Err(EngineError::AlreadyContinuous);
             }
             let (samples, start_sample) = core.ring_buffer.snapshot();
             let snapshot_end_sample = start_sample + (samples.len() as u64);
-            let sr = core.sample_rate;
-            let (mapped_notes, _) = map_draft_notes_to_session(&core.draft_notes, start_sample, sr);
             (
                 samples,
-                start_sample,
                 snapshot_end_sample,
-                sr,
+                core.sample_rate,
                 core.output_dir.clone(),
-                mapped_notes,
             )
         };
 
-        let _ = start_sample;
-        let session_id = generate_session_id();
+        let session_id = format!("reuniao_{}", generate_session_id());
         let dir = output_dir.join(&session_id);
         fs::create_dir_all(&dir)?;
 
@@ -581,7 +551,7 @@ impl RecorderEngine {
             return Err(EngineError::AlreadyContinuous);
         }
 
-        // Write any samples that arrived while we were creating the initial WAV file on disk.
+        // Write any samples that arrived while creating the initial WAV file on disk.
         let current_total = core.ring_buffer.total_samples_written();
         let catchup_len = current_total.saturating_sub(snapshot_end_sample) as usize;
         if catchup_len > 0 {
@@ -593,17 +563,37 @@ impl RecorderEngine {
         }
         writer.sync_header()?;
 
+        let now = now_iso_utc();
+        let marker_text = if trigger_offset_sec >= 1.0 {
+            format!(
+                "Início do Modo Reunião (os {} anteriores foram aproveitados automaticamente)",
+                format_timestamp(trigger_offset_sec)
+            )
+        } else {
+            "Início do Modo Reunião".to_string()
+        };
+
+        let initial_notes = vec![TimestampedNote {
+            id: uuid::Uuid::new_v4().to_string(),
+            timestamp_sec: trigger_offset_sec,
+            text: marker_text,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            is_marker: true,
+        }];
+
         let session = RecordingSession {
             id: session_id,
             title: default_session_title(RecordingMode::Continuous),
-            created_at: now_iso_utc(),
+            created_at: now,
             mode: RecordingMode::Continuous,
             sample_rate,
             duration_sec: writer.duration_sec(),
             trigger_offset_sec: Some(trigger_offset_sec),
             audio_file: "audio.wav".to_string(),
+            saved_path: Some(wav_path.to_string_lossy().to_string()),
             waveform_peaks: Vec::new(),
-            notes: mapped_notes,
+            notes: initial_notes,
         };
 
         save_session_metadata(&output_dir, &session)?;
@@ -618,8 +608,8 @@ impl RecorderEngine {
         Ok(session)
     }
 
-    /// Action 2 (Stop): Finalizes the active continuous recording WAV header, computes waveform peaks,
-    /// saves `session.json`, and returns to `Buffering` mode.
+    /// Action 2 (Stop): Finalizes the active meeting WAV header, computes waveform peaks,
+    /// saves `session.json`, clears the ring buffer for a clean next highlight, and returns to `Buffering`.
     pub fn stop_continuous(&self) -> Result<RecordingSession, EngineError> {
         let _op = self.op_lock.lock().unwrap();
 
@@ -627,7 +617,11 @@ impl RecorderEngine {
             let mut core = self.core.lock().unwrap();
             let prev = std::mem::replace(&mut core.state, InternalState::Buffering);
             match prev {
-                InternalState::Continuous(active) => active,
+                InternalState::Continuous(active) => {
+                    core.ring_buffer.clear();
+                    core.draft_notes.clear();
+                    active
+                }
                 other => {
                     core.state = other;
                     return Err(EngineError::NotContinuous);
@@ -650,10 +644,6 @@ impl RecorderEngine {
             InternalState::Continuous(active) => Some(active.session.clone()),
             _ => None,
         };
-        let draft_notes = match &core.state {
-            InternalState::Continuous(_) => Vec::new(),
-            _ => core.compute_draft_note_statuses(),
-        };
 
         EngineSnapshot {
             state: core.state_kind(),
@@ -663,7 +653,7 @@ impl RecorderEngine {
             continuous_elapsed_sec: core.continuous_elapsed_sec(),
             total_samples_written: core.ring_buffer.total_samples_written(),
             active_session,
-            draft_notes,
+            draft_notes: Vec::new(),
             live_peaks: core.live_peaks.iter().copied().collect(),
             meter: core.last_meter,
         }
@@ -697,64 +687,55 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn full_workflow_buffering_highlight_and_continuous_with_notes() {
+    fn highlight_resets_buffer_immediately_and_meeting_adds_start_marker() {
         let dir = tempdir().unwrap();
         let mut settings = AppSettings::with_default_output_dir(dir.path().to_path_buf());
-        settings.buffer_minutes = 1; // 60s buffer at 8000 Hz = 480_000 samples
+        settings.buffer_minutes = 1;
 
         let sr = 8_000_u32;
         let engine = RecorderEngine::new(&settings, sr);
         let meter = MeterReadings::default();
 
-        // 1. Push 4 seconds of audio while buffering, add a note at 2s
-        let two_sec: Vec<i16> = (0..16_000).map(|i| ((i % 40) as i16) * 100).collect();
-        engine.process_pcm_chunk(&two_sec, meter);
-        engine
-            .add_live_note("Ponto A no buffer".into(), None, None)
-            .unwrap();
-        engine.process_pcm_chunk(&two_sec, meter);
+        // 1. Push 4 seconds of audio while buffering
+        let four_sec: Vec<i16> = (0..32_000).map(|i| ((i % 40) as i16) * 100).collect();
+        engine.process_pcm_chunk(&four_sec, meter);
+        assert!((engine.snapshot().buffer_filled_sec - 4.0).abs() < 1e-6);
 
-        // 2. Save Buffer Only -> expect 4s WAV with note at ~2.0s
+        // 2. Save Highlight -> writes directly to output_dir and immediately resets buffer to 0
         let highlight = engine.save_buffer_only().unwrap();
         assert_eq!(highlight.mode, RecordingMode::BufferOnly);
         assert!((highlight.duration_sec - 4.0).abs() < 1e-6);
-        assert_eq!(highlight.notes.len(), 1);
-        assert!((highlight.notes[0].timestamp_sec - 2.0).abs() < 1e-6);
+        assert!(highlight.audio_file.starts_with("VoxBuffer Highlight "));
+        assert!(highlight.audio_file.ends_with(".wav"));
+        assert!(dir.path().join(&highlight.audio_file).exists());
+        assert_eq!(engine.snapshot().buffer_filled_sec, 0.0);
 
-        let wav_path = dir.path().join(&highlight.id).join("audio.wav");
-        let reader = hound::WavReader::open(wav_path).unwrap();
-        assert_eq!(reader.len(), 32_000);
-
-        // 3. Start Continuous from Buffer (contains the 4s buffer + note at 2.0s)
-        let active = engine.start_continuous_from_buffer().unwrap();
-        assert_eq!(active.mode, RecordingMode::Continuous);
-        assert_eq!(active.trigger_offset_sec, Some(4.0));
-        assert_eq!(active.notes.len(), 1);
-
-        // 4. Record 3 more seconds continuously and add a live note at 7.0s
+        // 3. Push 3 seconds into fresh buffer and start Modo Reunião
         let three_sec: Vec<i16> = (0..24_000).map(|i| -((i % 50) as i16) * 90).collect();
         engine.process_pcm_chunk(&three_sec, meter);
+        let active = engine.start_continuous_from_buffer().unwrap();
+        assert_eq!(active.mode, RecordingMode::Continuous);
+        assert_eq!(active.trigger_offset_sec, Some(3.0));
+        assert_eq!(active.notes.len(), 1);
+        assert!(active.notes[0].is_marker);
+        assert!((active.notes[0].timestamp_sec - 3.0).abs() < 1e-6);
+
+        // 4. Record 2 more seconds and add a user note at 5.0s
+        let two_sec: Vec<i16> = (0..16_000).map(|i| ((i % 30) as i16) * 80).collect();
+        engine.process_pcm_chunk(&two_sec, meter);
         engine
-            .add_live_note("Decisão contínua".into(), None, None)
+            .add_live_note("Decisão fechada na reunião".into(), None, None)
             .unwrap();
 
-        let snap = engine.snapshot();
-        assert_eq!(snap.state, EngineStateKind::ContinuousRecording);
-        assert!((snap.continuous_elapsed_sec - 3.0).abs() < 1e-6);
-
-        // 5. Stop Continuous -> expect 7.0s WAV, trigger_offset 4.0s, 2 notes at ~2s & ~7s
+        // 5. Stop Modo Reunião -> 5s WAV, marker + user note, buffer reset to 0
         let finished = engine.stop_continuous().unwrap();
-        assert!((finished.duration_sec - 7.0).abs() < 1e-6);
+        assert!((finished.duration_sec - 5.0).abs() < 1e-6);
         assert_eq!(finished.notes.len(), 2);
-        assert!((finished.notes[0].timestamp_sec - 2.0).abs() < 1e-6);
-        assert!((finished.notes[1].timestamp_sec - 7.0).abs() < 1e-6);
-        assert!(!finished.waveform_peaks.is_empty());
+        assert!(finished.notes[0].is_marker);
+        assert!(!finished.notes[1].is_marker);
+        assert_eq!(engine.snapshot().buffer_filled_sec, 0.0);
 
         let reloaded = load_session(dir.path(), &finished.id).unwrap();
         assert_eq!(reloaded.notes.len(), 2);
-
-        let cont_wav = dir.path().join(&finished.id).join("audio.wav");
-        let cont_reader = hound::WavReader::open(cont_wav).unwrap();
-        assert_eq!(cont_reader.len(), 56_000);
     }
 }

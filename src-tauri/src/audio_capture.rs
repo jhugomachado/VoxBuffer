@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -65,9 +66,7 @@ impl SharedDspAtomics {
 
 pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
     let host = cpal::default_host();
-    let default_name = host
-        .default_input_device()
-        .and_then(|d| d.name().ok());
+    let default_name = host.default_input_device().and_then(|d| d.name().ok());
 
     let Ok(devices) = host.input_devices() else {
         return Vec::new();
@@ -99,6 +98,7 @@ pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
 
 enum CaptureCmd {
     SelectDevice(Option<String>),
+    SetMonitoring(bool),
 }
 
 #[derive(Clone)]
@@ -127,6 +127,7 @@ pub struct AudioCaptureManager {
     cmd_tx: Sender<CaptureCmd>,
     pub dsp_atomics: SharedDspAtomics,
     pub status: AudioCaptureStatus,
+    monitor_enabled: Arc<AtomicBool>,
 }
 
 impl AudioCaptureManager {
@@ -137,11 +138,13 @@ impl AudioCaptureManager {
     ) -> Self {
         let dsp_atomics = SharedDspAtomics::from_settings(initial_settings);
         let status = AudioCaptureStatus::new();
+        let monitor_enabled = Arc::new(AtomicBool::new(false));
         let (cmd_tx, cmd_rx): (Sender<CaptureCmd>, Receiver<CaptureCmd>) = bounded(16);
 
         let worker_dsp = dsp_atomics.clone();
         let worker_status = status.clone();
         let worker_engine = engine.clone();
+        let worker_monitor = monitor_enabled.clone();
         let initial_device = initial_settings.selected_device_id.clone();
 
         thread::Builder::new()
@@ -152,6 +155,7 @@ impl AudioCaptureManager {
                     worker_engine,
                     worker_dsp,
                     worker_status,
+                    worker_monitor,
                     cmd_rx,
                     initial_device,
                 );
@@ -162,11 +166,21 @@ impl AudioCaptureManager {
             cmd_tx,
             dsp_atomics,
             status,
+            monitor_enabled,
         }
     }
 
     pub fn select_device(&self, device_id: Option<String>) {
         let _ = self.cmd_tx.send(CaptureCmd::SelectDevice(device_id));
+    }
+
+    pub fn set_monitoring(&self, enabled: bool) {
+        self.monitor_enabled.store(enabled, Ordering::Relaxed);
+        let _ = self.cmd_tx.send(CaptureCmd::SetMonitoring(enabled));
+    }
+
+    pub fn is_monitoring(&self) -> bool {
+        self.monitor_enabled.load(Ordering::Relaxed)
     }
 }
 
@@ -175,15 +189,24 @@ fn run_capture_loop(
     engine: RecorderEngine,
     dsp_atomics: SharedDspAtomics,
     status: AudioCaptureStatus,
+    monitor_enabled: Arc<AtomicBool>,
     cmd_rx: Receiver<CaptureCmd>,
     mut desired_device: Option<String>,
 ) {
     let mut active_stream: Option<Stream> = None;
+    #[allow(unused_assignments, unused_variables)]
+    let mut monitor_stream: Option<Stream> = None;
+    let (monitor_tx, monitor_rx): (Sender<Vec<i16>>, Receiver<Vec<i16>>) = bounded(32);
 
-    let open_stream_for = |device_id: &Option<String>,
-                           stream_slot: &mut Option<Stream>| {
+    let open_stream_for = |device_id: &Option<String>, stream_slot: &mut Option<Stream>| {
         *stream_slot = None;
-        match open_input_stream(device_id.as_deref(), &engine, &dsp_atomics) {
+        match open_input_stream(
+            device_id.as_deref(),
+            &engine,
+            &dsp_atomics,
+            &monitor_enabled,
+            &monitor_tx,
+        ) {
             Ok((stream, dev_name, sr)) => {
                 *stream_slot = Some(stream);
                 *status.mic_error.lock().unwrap() = None;
@@ -204,6 +227,30 @@ fn run_capture_loop(
             Ok(CaptureCmd::SelectDevice(new_dev)) => {
                 desired_device = new_dev;
                 open_stream_for(&desired_device, &mut active_stream);
+                if monitor_enabled.load(Ordering::Relaxed) {
+                    monitor_stream = open_monitor_output_stream(
+                        monitor_rx.clone(),
+                        dsp_atomics.clone(),
+                    )
+                    .ok();
+                }
+            }
+            Ok(CaptureCmd::SetMonitoring(enabled)) => {
+                while monitor_rx.try_recv().is_ok() {}
+                if enabled {
+                    match open_monitor_output_stream(monitor_rx.clone(), dsp_atomics.clone()) {
+                        Ok(stream) => {
+                            monitor_stream = Some(stream);
+                        }
+                        Err(err) => {
+                            eprintln!("[voxbuffer] Falha ao abrir retorno de áudio: {}", err);
+                            monitor_enabled.store(false, Ordering::Relaxed);
+                            monitor_stream = None;
+                        }
+                    }
+                } else {
+                    monitor_stream = None;
+                }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 let (err, dev) = status.current();
@@ -215,6 +262,136 @@ fn run_capture_loop(
             }
         }
     }
+}
+
+fn open_monitor_output_stream(
+    rx: Receiver<Vec<i16>>,
+    dsp_atomics: SharedDspAtomics,
+) -> Result<Stream, String> {
+    let host = cpal::default_host();
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "Nenhum dispositivo de saída de áudio encontrado.".to_string())?;
+    let supported = device
+        .default_output_config()
+        .map_err(|e| format!("Falha ao configurar saída de áudio: {}", e))?;
+
+    let sample_format = supported.sample_format();
+    let out_sr = supported.sample_rate().0.max(8_000);
+    let out_channels = supported.channels().max(1) as usize;
+    let stream_config: StreamConfig = supported.into();
+
+    let mut queue: VecDeque<f32> = VecDeque::with_capacity(8192);
+    let max_queue_len = (out_sr as usize / 10).max(2048); // ~100 ms max latency cap
+
+    let pull_samples = move |out_frames: usize, dst: &mut Vec<f32>| {
+        dst.clear();
+        dst.reserve(out_frames);
+
+        let in_sr = dsp_atomics.snapshot().sample_rate.max(8_000);
+        while let Ok(chunk) = rx.try_recv() {
+            if in_sr == out_sr {
+                for s in chunk {
+                    queue.push_back((s as f32) / 32768.0);
+                }
+            } else {
+                // Lightweight linear resampling when mic SR != speaker SR
+                let ratio = (in_sr as f64) / (out_sr as f64);
+                let out_len = ((chunk.len() as f64) / ratio).round() as usize;
+                for i in 0..out_len {
+                    let src_pos = (i as f64) * ratio;
+                    let idx0 = (src_pos.floor() as usize).min(chunk.len().saturating_sub(1));
+                    let idx1 = (idx0 + 1).min(chunk.len().saturating_sub(1));
+                    let frac = (src_pos - (idx0 as f64)) as f32;
+                    let s0 = (chunk[idx0] as f32) / 32768.0;
+                    let s1 = (chunk[idx1] as f32) / 32768.0;
+                    queue.push_back(s0 + (s1 - s0) * frac);
+                }
+            }
+        }
+
+        // Prevent latency buildup
+        if queue.len() > max_queue_len {
+            let excess = queue.len() - (max_queue_len / 2);
+            queue.drain(..excess);
+        }
+
+        for _ in 0..out_frames {
+            dst.push(queue.pop_front().unwrap_or(0.0));
+        }
+    };
+
+    let stream = match sample_format {
+        SampleFormat::F32 => {
+            let mut pull = pull_samples;
+            let mut mono_buf = Vec::with_capacity(1024);
+            device.build_output_stream(
+                &stream_config,
+                move |data: &mut [f32], _| {
+                    let frames = data.len() / out_channels;
+                    pull(frames, &mut mono_buf);
+                    for (frame_idx, frame) in data.chunks_exact_mut(out_channels).enumerate() {
+                        let s = mono_buf.get(frame_idx).copied().unwrap_or(0.0);
+                        for ch in frame.iter_mut() {
+                            *ch = s;
+                        }
+                    }
+                },
+                |_| {},
+                None,
+            )
+        }
+        SampleFormat::I16 => {
+            let mut pull = pull_samples;
+            let mut mono_buf = Vec::with_capacity(1024);
+            device.build_output_stream(
+                &stream_config,
+                move |data: &mut [i16], _| {
+                    let frames = data.len() / out_channels;
+                    pull(frames, &mut mono_buf);
+                    for (frame_idx, frame) in data.chunks_exact_mut(out_channels).enumerate() {
+                        let s = (mono_buf.get(frame_idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0)
+                            * 32767.0) as i16;
+                        for ch in frame.iter_mut() {
+                            *ch = s;
+                        }
+                    }
+                },
+                |_| {},
+                None,
+            )
+        }
+        SampleFormat::U16 => {
+            let mut pull = pull_samples;
+            let mut mono_buf = Vec::with_capacity(1024);
+            device.build_output_stream(
+                &stream_config,
+                move |data: &mut [u16], _| {
+                    let frames = data.len() / out_channels;
+                    pull(frames, &mut mono_buf);
+                    for (frame_idx, frame) in data.chunks_exact_mut(out_channels).enumerate() {
+                        let f = mono_buf.get(frame_idx).copied().unwrap_or(0.0).clamp(-1.0, 1.0);
+                        let s = ((f * 32767.0) + 32768.0) as u16;
+                        for ch in frame.iter_mut() {
+                            *ch = s;
+                        }
+                    }
+                },
+                |_| {},
+                None,
+            )
+        }
+        other => {
+            return Err(format!("Formato de saída não suportado: {:?}", other));
+        }
+    }
+    .map_err(|e| format!("Falha ao abrir saída de áudio: {}", e))?;
+
+    stream
+        .play()
+        .map_err(|e| format!("Falha ao iniciar retorno de áudio: {}", e))?;
+
+    Ok(stream)
 }
 
 fn find_input_device(preferred_id: Option<&str>) -> Result<Device, String> {
@@ -242,21 +419,26 @@ fn find_input_device(preferred_id: Option<&str>) -> Result<Device, String> {
         }
     }
 
-    Err("Nenhum microfone de entrada encontrado no sistema.".to_string())
+    Err("Nenhum microfone encontrado no computador.".to_string())
 }
 
 fn open_input_stream(
     preferred_id: Option<&str>,
     engine: &RecorderEngine,
     dsp_atomics: &SharedDspAtomics,
+    monitor_enabled: &Arc<AtomicBool>,
+    monitor_tx: &Sender<Vec<i16>>,
 ) -> Result<(Stream, String, u32), String> {
     let device = find_input_device(preferred_id)?;
     let device_name = device
         .name()
         .unwrap_or_else(|_| "Microfone Padrão".to_string());
-    let supported = device
-        .default_input_config()
-        .map_err(|e| format!("Falha ao obter configuração do microfone '{}': {}", device_name, e))?;
+    let supported = device.default_input_config().map_err(|e| {
+        format!(
+            "Falha ao obter configuração do microfone '{}': {}",
+            device_name, e
+        )
+    })?;
 
     let sample_format = supported.sample_format();
     let sample_rate = supported.sample_rate().0.max(8_000);
@@ -267,9 +449,8 @@ fn open_input_stream(
     let initial_cfg = dsp_atomics.snapshot();
 
     let audio_tx = engine.audio_sender();
-    let err_flag = || {
-        // Error callback must remain non-blocking.
-    };
+    let mon_flag = monitor_enabled.clone();
+    let mon_tx = monitor_tx.clone();
 
     let stream = match sample_format {
         SampleFormat::F32 => {
@@ -284,12 +465,15 @@ fn open_input_stream(
                         proc.update_config(cfg);
                     }
                     let meter = proc.process_interleaved_f32(data, channels, &mut scratch);
+                    if mon_flag.load(Ordering::Relaxed) {
+                        let _ = mon_tx.try_send(scratch.clone());
+                    }
                     let _ = audio_tx.try_send(AudioChunkMsg {
                         samples: scratch.clone(),
                         meter,
                     });
                 },
-                move |_| err_flag(),
+                |_| {},
                 None,
             )
         }
@@ -305,12 +489,15 @@ fn open_input_stream(
                         proc.update_config(cfg);
                     }
                     let meter = proc.process_interleaved_i16(data, channels, &mut scratch);
+                    if mon_flag.load(Ordering::Relaxed) {
+                        let _ = mon_tx.try_send(scratch.clone());
+                    }
                     let _ = audio_tx.try_send(AudioChunkMsg {
                         samples: scratch.clone(),
                         meter,
                     });
                 },
-                move |_| err_flag(),
+                |_| {},
                 None,
             )
         }
@@ -326,12 +513,15 @@ fn open_input_stream(
                         proc.update_config(cfg);
                     }
                     let meter = proc.process_interleaved_u16(data, channels, &mut scratch);
+                    if mon_flag.load(Ordering::Relaxed) {
+                        let _ = mon_tx.try_send(scratch.clone());
+                    }
                     let _ = audio_tx.try_send(AudioChunkMsg {
                         samples: scratch.clone(),
                         meter,
                     });
                 },
-                move |_| err_flag(),
+                |_| {},
                 None,
             )
         }

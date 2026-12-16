@@ -27,11 +27,11 @@ impl HotkeyAction {
 pub enum HotkeyError {
     #[error("Atalho vazio")]
     Empty,
-    #[error("Tecla principal inválida ou ausente no atalho '{0}'")]
+    #[error("Tecla inválida ou não suportada no atalho '{0}'")]
     InvalidKey(String),
-    #[error("Atalho '{0}' precisa de pelo menos um modificador (Ctrl, Alt, Shift ou Super)")]
+    #[error("A tecla '{0}' precisa ser combinada com Ctrl, Alt ou Shift para não atrapalhar sua digitação")]
     MissingModifier(String),
-    #[error("Atalho duplicado: '{0}' está atribuído a mais de uma ação")]
+    #[error("Atalho duplicado: '{0}' já está em uso por outra ação")]
     DuplicateBinding(String),
 }
 
@@ -47,8 +47,51 @@ pub fn default_hotkeys() -> HashMap<HotkeyAction, String> {
     map
 }
 
-/// Normalizes an accelerator string such as `control + alt + b` to `Ctrl+Alt+B`.
-/// Validates that it contains a valid primary key and avoids bare typing keys without modifiers.
+/// Returns true if a normalized key token can safely be bound as a standalone
+/// global hotkey without requiring Ctrl/Alt/Shift modifiers.
+pub fn is_single_key_allowed(normalized_key: &str) -> bool {
+    if is_fn_key(normalized_key) {
+        return true;
+    }
+    matches!(
+        normalized_key,
+        "NumLock"
+            | "ScrollLock"
+            | "Pause"
+            | "Insert"
+            | "PrintScreen"
+            | "LaunchApp1"
+            | "LaunchApp2"
+            | "LaunchMail"
+            | "BrowserHome"
+            | "BrowserSearch"
+            | "AudioVolumeMute"
+            | "AudioVolumeDown"
+            | "AudioVolumeUp"
+            | "MediaPlayPause"
+            | "MediaStop"
+            | "MediaTrackNext"
+            | "MediaTrackPrevious"
+            | "Numpad0"
+            | "Numpad1"
+            | "Numpad2"
+            | "Numpad3"
+            | "Numpad4"
+            | "Numpad5"
+            | "Numpad6"
+            | "Numpad7"
+            | "Numpad8"
+            | "Numpad9"
+            | "NumpadAdd"
+            | "NumpadSubtract"
+            | "NumpadMultiply"
+            | "NumpadDivide"
+            | "NumpadDecimal"
+    )
+}
+
+/// Normalizes an accelerator string such as `control + alt + b` -> `Ctrl+Alt+B`,
+/// or a standalone special key such as `LaunchApp2` (Calculator) / `NumLock` / `F9`.
 pub fn normalize_accelerator(raw: &str) -> Result<String, HotkeyError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -83,9 +126,8 @@ pub fn normalize_accelerator(raw: &str) -> Result<String, HotkeyError> {
 
     let key = primary_key.ok_or_else(|| HotkeyError::InvalidKey(trimmed.to_string()))?;
     let has_modifier = has_ctrl || has_alt || has_shift || has_super;
-    let is_function_key = is_fn_key(&key);
 
-    if !has_modifier && !is_function_key {
+    if !has_modifier && !is_single_key_allowed(&key) {
         return Err(HotkeyError::MissingModifier(trimmed.to_string()));
     }
 
@@ -155,9 +197,23 @@ fn normalize_primary_key(token: &str) -> Result<String, HotkeyError> {
         "backslash" | "\\" => "Backslash",
         "minus" | "-" => "Minus",
         "equal" | "=" => "Equal",
-        "pause" => "Pause",
+        "pause" | "pausebreak" => "Pause",
         "printscreen" => "PrintScreen",
         "scrolllock" => "ScrollLock",
+        "numlock" => "NumLock",
+        "capslock" => "CapsLock",
+        "launchapp2" | "launchcalculator" | "calculator" | "calc" => "LaunchApp2",
+        "launchapp1" | "launchmycomputer" => "LaunchApp1",
+        "launchmail" | "mail" => "LaunchMail",
+        "browserhome" => "BrowserHome",
+        "browsersearch" => "BrowserSearch",
+        "audiovolumemute" | "volumemute" => "AudioVolumeMute",
+        "audiovolumedown" | "volumedown" => "AudioVolumeDown",
+        "audiovolumeup" | "volumeup" => "AudioVolumeUp",
+        "mediaplaypause" => "MediaPlayPause",
+        "mediastop" => "MediaStop",
+        "mediatracknext" => "MediaTrackNext",
+        "mediatrackprevious" | "mediatrackprev" => "MediaTrackPrevious",
         "num0" | "numpad0" => "Numpad0",
         "num1" | "numpad1" => "Numpad1",
         "num2" | "numpad2" => "Numpad2",
@@ -168,6 +224,11 @@ fn normalize_primary_key(token: &str) -> Result<String, HotkeyError> {
         "num7" | "numpad7" => "Numpad7",
         "num8" | "numpad8" => "Numpad8",
         "num9" | "numpad9" => "Numpad9",
+        "numpadadd" | "numadd" => "NumpadAdd",
+        "numpadsubtract" | "numsubtract" => "NumpadSubtract",
+        "numpadmultiply" | "nummultiply" => "NumpadMultiply",
+        "numpaddivide" | "numdivide" => "NumpadDivide",
+        "numpaddecimal" | "numdecimal" => "NumpadDecimal",
         _ => return Err(HotkeyError::InvalidKey(token.to_string())),
     };
 
@@ -182,9 +243,7 @@ pub fn validate_hotkey_map(
     let mut seen = HashSet::new();
 
     for action in HotkeyAction::all() {
-        let raw = map
-            .get(&action)
-            .ok_or(HotkeyError::Empty)?;
+        let raw = map.get(&action).ok_or(HotkeyError::Empty)?;
         let norm = normalize_accelerator(raw)?;
         if !seen.insert(norm.clone()) {
             return Err(HotkeyError::DuplicateBinding(norm));
@@ -200,13 +259,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalizes_valid_accelerators() {
+    fn normalizes_valid_accelerators_and_single_special_keys() {
         assert_eq!(
             normalize_accelerator("shift + ctrl + alt + b").unwrap(),
             "Ctrl+Alt+Shift+B"
         );
         assert_eq!(normalize_accelerator("CommandOrControl+n").unwrap(), "Ctrl+N");
         assert_eq!(normalize_accelerator("F9").unwrap(), "F9");
+        assert_eq!(normalize_accelerator("NumLock").unwrap(), "NumLock");
+        assert_eq!(normalize_accelerator("Calculator").unwrap(), "LaunchApp2");
+        assert_eq!(normalize_accelerator("LaunchApp2").unwrap(), "LaunchApp2");
+        assert_eq!(normalize_accelerator("Pause").unwrap(), "Pause");
+        assert_eq!(normalize_accelerator("Insert").unwrap(), "Insert");
     }
 
     #[test]

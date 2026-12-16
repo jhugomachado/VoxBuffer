@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "VoxBuffer",
-        "width": 1160,
-        "height": 760,
-        "minWidth": 920,
-        "minHeight": 620,
+        "width": 450,
+        "height": 360,
+        "minWidth": 390,
+        "minHeight": 300,
         "resizable": true,
         "center": true
       }

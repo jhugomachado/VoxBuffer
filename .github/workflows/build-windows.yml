@@ -50,12 +50,12 @@ jobs:
           $json | ConvertTo-Json -Depth 20 | Set-Content $confPath -Encoding UTF8
           "RELEASE_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Build Tauri Windows installers (signed)
+      - name: Build Tauri Windows installer (signed NSIS)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: npx tauri build
+        run: npx tauri build --bundles nsis
 
-      - name: Collect release artifacts and generate latest.json
+      - name: Prepare single fixed-name installer and latest.json
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
@@ -63,43 +63,45 @@ jobs:
           $nsisExe = Get-ChildItem -Path "target\release\bundle\nsis\*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           $nsisSig = Get-ChildItem -Path "target\release\bundle\nsis\*.exe.sig" -ErrorAction SilentlyContinue | Select-Object -First 1
 
-          if ($nsisExe) {
-            Copy-Item $nsisExe.FullName -Destination "release-assets\$($nsisExe.Name)"
-          }
-          if ($nsisSig) {
-            Copy-Item $nsisSig.FullName -Destination "release-assets\$($nsisSig.Name)"
-          }
-
-          $msi = Get-ChildItem -Path "target\release\bundle\msi\*.msi" -ErrorAction SilentlyContinue
-          foreach ($f in $msi) {
-            Copy-Item $f.FullName -Destination "release-assets\$($f.Name)"
-          }
-
-          if (Test-Path "target\release\voxbuffer.exe") {
-            Copy-Item "target\release\voxbuffer.exe" -Destination "release-assets\VoxBuffer-portable.exe"
-          }
-
-          if ($nsisExe -and $nsisSig) {
-            $sigContent = (Get-Content $nsisSig.FullName -Raw).Trim()
-            $repo = $env:GITHUB_REPOSITORY
-            $latestObj = [ordered]@{
-              version = $env:RELEASE_VERSION
-              notes = "Atualização automática do VoxBuffer v$($env:RELEASE_VERSION)"
-              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-              platforms = [ordered]@{
-                "windows-x86_64" = [ordered]@{
-                  signature = $sigContent
-                  url = "https://github.com/$repo/releases/download/latest/$($nsisExe.Name)"
-                }
-              }
-            }
-            $latestObj | ConvertTo-Json -Depth 10 | Set-Content "release-assets\latest.json" -Encoding UTF8
-          } else {
+          if (-not ($nsisExe -and $nsisSig)) {
             Write-Error "Instalador NSIS ou assinatura .sig não encontrados!"
             exit 1
           }
 
+          $fixedName = "VoxBuffer-Instalador.exe"
+          Copy-Item $nsisExe.FullName -Destination "release-assets\$fixedName"
+          Copy-Item $nsisSig.FullName -Destination "release-assets\$fixedName.sig"
+
+          $sigContent = (Get-Content $nsisSig.FullName -Raw).Trim()
+          $repo = $env:GITHUB_REPOSITORY
+          $latestObj = [ordered]@{
+            version = $env:RELEASE_VERSION
+            notes = "Atualização do VoxBuffer v$($env:RELEASE_VERSION)"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sigContent
+                url = "https://github.com/$repo/releases/download/latest/$fixedName"
+              }
+            }
+          }
+          $latestObj | ConvertTo-Json -Depth 10 | Set-Content "release-assets\latest.json" -Encoding UTF8
+
           Get-ChildItem "release-assets"
+
+      - name: Clean old release assets on tag latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $json = gh release view latest --json assets 2>$null
+          if ($LASTEXITCODE -eq 0 -and $json) {
+            $parsed = $json | ConvertFrom-Json
+            foreach ($asset in $parsed.assets) {
+              Write-Host "Removendo arquivo antigo: $($asset.name)"
+              gh release delete-asset latest $asset.name -y
+            }
+          }
 
       - name: Publish GitHub Release (latest)
         uses: softprops/action-gh-release@v2
@@ -109,8 +111,7 @@ jobs:
           make_latest: true
           files: release-assets/*
           body: |
-            Build automático do VoxBuffer **v${{ env.RELEASE_VERSION }}** para Windows (x64).
+            Versão atual do **VoxBuffer** para Windows (64-bit): **v${{ env.RELEASE_VERSION }}**
 
-            - **Instalador recomendado (`.exe`):** `VoxBuffer_${{ env.RELEASE_VERSION }}_x64-setup.exe` (suporta atualização automática dentro do app)
-            - **Instalador corporativo (`.msi`):** `VoxBuffer_${{ env.RELEASE_VERSION }}_x64_en-US.msi`
-            - **Versão portátil (sem instalar):** `VoxBuffer-portable.exe`
+            - Baixe e execute **`VoxBuffer-Instalador.exe`**
+            - Após instalado, o próprio VoxBuffer avisa e instala novas atualizações automaticamente com 1 clique.
