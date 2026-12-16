@@ -67,6 +67,12 @@ export const App: React.FC = () => {
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    version: string;
+    install: (onProgress?: (pct: number | null) => void) => Promise<void>;
+  } | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
   const [toast, setToast] = useState<{
     message: string;
     isError: boolean;
@@ -306,6 +312,48 @@ export const App: React.FC = () => {
     }
   }, [selectedView, selectedSession, sessions.length, settings]);
 
+  const handleCheckUpdate = useCallback(async () => {
+    const res = await voxApi.checkForAppUpdate();
+    if (res.available && res.version && res.install) {
+      setAvailableUpdate({ version: res.version, install: res.install });
+      return { available: true, version: res.version };
+    }
+    setAvailableUpdate(null);
+    return { available: false };
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!availableUpdate || installingUpdate) return;
+    if (telemetry?.state === "continuous_recording") {
+      showToast(
+        "Pare a gravação contínua antes de atualizar o VoxBuffer.",
+        true
+      );
+      return;
+    }
+    setInstallingUpdate(true);
+    setUpdateProgressPct(0);
+    try {
+      await availableUpdate.install((pct) => setUpdateProgressPct(pct));
+    } catch (err) {
+      setInstallingUpdate(false);
+      setUpdateProgressPct(null);
+      showToast(
+        err instanceof Error
+          ? `Erro ao atualizar: ${err.message}`
+          : "Erro ao instalar atualização.",
+        true
+      );
+    }
+  }, [availableUpdate, installingUpdate, telemetry?.state, showToast]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void handleCheckUpdate().catch(() => {});
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [handleCheckUpdate]);
+
   if (!settings || !snapshot || !telemetry) {
     return (
       <div
@@ -331,6 +379,9 @@ export const App: React.FC = () => {
         settings={settings}
         devices={devices}
         activeDeviceName={telemetry.active_device_name}
+        availableUpdateVersion={availableUpdate?.version ?? null}
+        updateProgressPct={updateProgressPct}
+        installingUpdate={installingUpdate}
         onSelectDevice={(deviceId) => {
           void applyUpdatedSettings({
             ...settings,
@@ -347,6 +398,7 @@ export const App: React.FC = () => {
         onToggleTheme={(theme: ThemeMode) => {
           void applyUpdatedSettings({ ...settings, theme });
         }}
+        onInstallUpdate={() => void handleInstallUpdate()}
         onOpenSettings={() => {
           void voxApi.listAudioDevices().then(setDevices);
           setSettingsOpen(true);
@@ -481,6 +533,10 @@ export const App: React.FC = () => {
           settings={settings}
           devices={devices}
           engineState={telemetry.state}
+          availableUpdateVersion={availableUpdate?.version ?? null}
+          installingUpdate={installingUpdate}
+          onCheckUpdate={handleCheckUpdate}
+          onInstallUpdate={() => void handleInstallUpdate()}
           onSave={applyUpdatedSettings}
           onClose={() => setSettingsOpen(false)}
         />

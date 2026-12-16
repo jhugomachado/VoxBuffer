@@ -1,6 +1,9 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { check } from "@tauri-apps/plugin-updater";
 import {
   ActionFeedback,
   AppSettings,
@@ -250,5 +253,48 @@ export const voxApi = {
     return listen<AppSettings>("voxbuffer://settings-changed", (e) =>
       cb(e.payload)
     );
+  },
+
+  async getAppVersion(): Promise<string> {
+    if (!isTauriRuntime()) return "0.1.0-web";
+    return getVersion();
+  },
+
+  async checkForAppUpdate(): Promise<{
+    available: boolean;
+    version?: string;
+    notes?: string;
+    install?: (onProgress?: (pct: number | null) => void) => Promise<void>;
+  }> {
+    if (!isTauriRuntime()) {
+      return { available: false };
+    }
+    const update = await check();
+    if (!update) {
+      return { available: false };
+    }
+    return {
+      available: true,
+      version: update.version,
+      notes: update.body ?? undefined,
+      install: async (onProgress) => {
+        let downloaded = 0;
+        let total = 0;
+        await update.downloadAndInstall((event) => {
+          if (event.event === "Started") {
+            total = event.data.contentLength ?? 0;
+            onProgress?.(total > 0 ? 0 : null);
+          } else if (event.event === "Progress") {
+            downloaded += event.data.chunkLength;
+            if (total > 0) {
+              onProgress?.(Math.min(100, Math.round((downloaded / total) * 100)));
+            }
+          } else if (event.event === "Finished") {
+            onProgress?.(100);
+          }
+        });
+        await relaunch();
+      },
+    };
   },
 };

@@ -1,5 +1,5 @@
 import React from "react";
-import { Mic, Moon, Settings, Sun } from "lucide-react";
+import { Download, Mic, Moon, Settings, Sun } from "lucide-react";
 import {
   AppSettings,
   AudioDeviceInfo,
@@ -13,9 +13,13 @@ interface TopBarProps {
   settings: AppSettings;
   devices: AudioDeviceInfo[];
   activeDeviceName: string | null;
+  availableUpdateVersion: string | null;
+  updateProgressPct: number | null;
+  installingUpdate: boolean;
   onSelectDevice: (deviceId: string | null) => void;
   onChangeGain: (gainDb: number) => void;
   onToggleTheme: (next: ThemeMode) => void;
+  onInstallUpdate: () => void;
   onOpenSettings: () => void;
 }
 
@@ -24,9 +28,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   settings,
   devices,
   activeDeviceName,
+  availableUpdateVersion,
+  updateProgressPct,
+  installingUpdate,
   onSelectDevice,
   onChangeGain,
   onToggleTheme,
+  onInstallUpdate,
   onOpenSettings,
 }) => {
   const isContinuous = engineState === "continuous_recording";
@@ -73,6 +81,33 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span className="status-dot" />
           {statusLabel}
         </span>
+
+        {availableUpdateVersion && (
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={installingUpdate}
+            onClick={onInstallUpdate}
+            style={{
+              height: "28px",
+              borderColor: "rgba(245, 158, 11, 0.45)",
+              background: "var(--accent-amber-soft)",
+              color: "var(--accent-amber)",
+              fontWeight: 700,
+              fontSize: "12px",
+            }}
+            title={`Clique para baixar e instalar a versão v${availableUpdateVersion}`}
+          >
+            <Download size={13} />
+            <span>
+              {installingUpdate
+                ? updateProgressPct !== null
+                  ? `Atualizando ${updateProgressPct}%`
+                  : "Atualizando..."
+                : `Atualizar v${availableUpdateVersion}`}
+            </span>
+          </button>
+        )}
       </div>
 
       <div className="topbar-controls">

@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { FolderOpen, RotateCcw, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Download, FolderOpen, RefreshCw, RotateCcw, X } from "lucide-react";
 import { voxApi } from "../services/api";
 import {
   AppSettings,
@@ -16,6 +16,10 @@ interface SettingsModalProps {
   settings: AppSettings;
   devices: AudioDeviceInfo[];
   engineState: EngineStateKind;
+  availableUpdateVersion: string | null;
+  installingUpdate: boolean;
+  onCheckUpdate: () => Promise<{ available: boolean; version?: string }>;
+  onInstallUpdate: () => void;
   onSave: (next: AppSettings) => Promise<void>;
   onClose: () => void;
 }
@@ -33,6 +37,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   devices,
   engineState,
+  availableUpdateVersion,
+  installingUpdate,
+  onCheckUpdate,
+  onInstallUpdate,
   onSave,
   onClose,
 }) => {
@@ -43,6 +51,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }));
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckMsg, setUpdateCheckMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    void voxApi.getAppVersion().then(setAppVersion);
+  }, []);
 
   const isContinuous = engineState === "continuous_recording";
 
@@ -406,6 +421,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value="dark">Escuro Estúdio</option>
                   <option value="light">Claro Papel</option>
                 </select>
+              </div>
+
+              <div className="toggle-row">
+                <div>
+                  <div className="field-label">
+                    Atualizações do VoxBuffer{" "}
+                    <span className="mono" style={{ color: "var(--text-muted)" }}>
+                      v{appVersion}
+                    </span>
+                  </div>
+                  <div className="field-help">
+                    {updateCheckMsg ??
+                      (availableUpdateVersion
+                        ? `Nova versão v${availableUpdateVersion} pronta para instalar.`
+                        : "Verifica novas versões publicadas no GitHub Releases.")}
+                  </div>
+                </div>
+                {availableUpdateVersion ? (
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={installingUpdate}
+                    onClick={onInstallUpdate}
+                    style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  >
+                    <Download size={14} />
+                    <span>
+                      {installingUpdate
+                        ? "Atualizando..."
+                        : `Instalar v${availableUpdateVersion}`}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      setCheckingUpdate(true);
+                      setUpdateCheckMsg(null);
+                      try {
+                        const res = await onCheckUpdate();
+                        if (res.available && res.version) {
+                          setUpdateCheckMsg(
+                            `Versão v${res.version} encontrada!`
+                          );
+                        } else {
+                          setUpdateCheckMsg("Você já está na versão mais recente.");
+                        }
+                      } catch {
+                        setUpdateCheckMsg("Não foi possível verificar agora.");
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
+                    }}
+                  >
+                    <RefreshCw size={13} />
+                    <span>
+                      {checkingUpdate ? "Verificando..." : "Verificar agora"}
+                    </span>
+                  </button>
+                )}
               </div>
             </>
           )}
