@@ -523,7 +523,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {updateCheckMsg ??
                       (availableUpdateVersion
                         ? `Nova versão v${availableUpdateVersion} pronta para instalar.`
-                        : "Verifica automaticamente novas versões no GitHub.")}
+                        : "Verifica automaticamente se há novas versões disponíveis.")}
                   </div>
                 </div>
                 {availableUpdateVersion ? (

@@ -241,7 +241,7 @@ export const voxApi = {
   },
 
   async configureWindowMode(
-    mode: "compact" | "meeting" | "saved"
+    mode: "compact" | "settings" | "meeting" | "saved"
   ): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
@@ -252,8 +252,16 @@ export const voxApi = {
         }
         await win.setMaximizable(false);
         await win.setResizable(false);
-        await win.setMinSize(new LogicalSize(475, 495));
-        await win.setSize(new LogicalSize(475, 495));
+        await win.setMinSize(new LogicalSize(475, 530));
+        await win.setSize(new LogicalSize(475, 530));
+      } else if (mode === "settings") {
+        if (await win.isMaximized()) {
+          await win.unmaximize();
+        }
+        await win.setMaximizable(false);
+        await win.setResizable(false);
+        await win.setMinSize(new LogicalSize(640, 640));
+        await win.setSize(new LogicalSize(640, 640));
       } else if (mode === "meeting") {
         await win.setResizable(true);
         await win.setMaximizable(true);

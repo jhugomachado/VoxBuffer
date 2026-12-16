@@ -87,10 +87,10 @@ fn hidden_highlight_meta_path(output_dir: &Path, session_id: &str) -> Result<Pat
 }
 
 /// Builds a clean, Windows-safe filename directly in `output_dir`:
-/// `VoxBuffer Highlight DD-MM-YYYY HHhMMmSSs.<ext>`
-pub fn unique_highlight_path(output_dir: &Path, ext: &str) -> PathBuf {
+/// `<prefix> DD-MM-YYYY HHhMMmSSs.<ext>`
+fn unique_named_path(output_dir: &Path, prefix: &str, ext: &str) -> PathBuf {
     let stamp = Local::now().format("%d-%m-%Y %Hh%Mm%Ss");
-    let base = format!("VoxBuffer Highlight {}", stamp);
+    let base = format!("{} {}", prefix, stamp);
     let candidate = output_dir.join(format!("{}.{}", base, ext));
     if !candidate.exists() {
         return candidate;
@@ -107,6 +107,18 @@ pub fn unique_highlight_path(output_dir: &Path, ext: &str) -> PathBuf {
         &uuid::Uuid::new_v4().simple().to_string()[..4],
         ext
     ))
+}
+
+/// Builds a clean, Windows-safe Highlight filename directly in `output_dir`:
+/// `VoxBuffer Highlight DD-MM-YYYY HHhMMmSSs.<ext>`
+pub fn unique_highlight_path(output_dir: &Path, ext: &str) -> PathBuf {
+    unique_named_path(output_dir, "VoxBuffer Highlight", ext)
+}
+
+/// Builds a clean, Windows-safe Meeting filename directly in `output_dir`:
+/// `VoxBuffer Reunião DD-MM-YYYY HHhMMmSSs.<ext>`
+pub fn unique_meeting_path(output_dir: &Path, ext: &str) -> PathBuf {
+    unique_named_path(output_dir, "VoxBuffer Reunião", ext)
 }
 
 pub fn resolve_session_audio_path(
@@ -155,16 +167,15 @@ pub fn save_session_metadata(
     output_dir: &Path,
     session: &RecordingSession,
 ) -> Result<(), SessionError> {
-    // If this is a standalone highlight stored in output_dir root, persist metadata in .voxbuffer/
-    if session.mode == RecordingMode::BufferOnly {
-        let hidden = hidden_highlight_meta_path(output_dir, &session.id)?;
-        let legacy_dir = session_dir(output_dir, &session.id)?;
-        if hidden.exists() || !legacy_dir.exists() {
-            return save_highlight_metadata(output_dir, session);
-        }
+    // Store metadata in hidden .voxbuffer/ for flat recordings (both Highlights and Meetings),
+    // while keeping backwards compatibility for any legacy folder-based sessions.
+    let hidden = hidden_highlight_meta_path(output_dir, &session.id)?;
+    let legacy_dir = session_dir(output_dir, &session.id)?;
+    if hidden.exists() || !legacy_dir.exists() {
+        return save_highlight_metadata(output_dir, session);
     }
 
-    let dir = session_dir(output_dir, &session.id)?;
+    let dir = legacy_dir;
     fs::create_dir_all(&dir)?;
     let meta_path = dir.join("session.json");
     let tmp_path = dir.join("session.json.tmp");
@@ -423,10 +434,10 @@ pub fn generate_session_id() -> String {
 }
 
 pub fn default_session_title(mode: RecordingMode) -> String {
-    let now = Local::now().format("%d/%m/%Y %H:%M");
+    let stamp = Local::now().format("%d-%m-%Y %Hh%Mm%Ss");
     match mode {
-        RecordingMode::BufferOnly => format!("VoxBuffer Highlight {}", now),
-        RecordingMode::Continuous => format!("Reunião {}", now),
+        RecordingMode::BufferOnly => format!("VoxBuffer Highlight {}", stamp),
+        RecordingMode::Continuous => format!("VoxBuffer Reunião {}", stamp),
     }
 }
 
@@ -498,6 +509,7 @@ mod tests {
             }],
         };
 
+        fs::write(dir.path().join(&session.audio_file), b"RIFF").unwrap();
         save_session_metadata(dir.path(), &session).unwrap();
         let loaded = load_session(dir.path(), &session.id).unwrap();
         assert_eq!(loaded.id, session.id);
@@ -512,5 +524,6 @@ mod tests {
 
         delete_session(dir.path(), &session.id).unwrap();
         assert!(list_sessions(dir.path()).unwrap().is_empty());
+        assert!(!dir.path().join(&session.audio_file).exists());
     }
 }

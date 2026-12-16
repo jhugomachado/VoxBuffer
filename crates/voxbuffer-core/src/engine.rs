@@ -13,8 +13,8 @@ use crate::dsp::MeterReadings;
 use crate::mp3_export::{encode_mono_pcm_to_mp3, transcode_wav_to_mp3};
 use crate::ring_buffer::AudioRingBuffer;
 use crate::session::{
-    default_session_title, format_timestamp, generate_session_id, now_iso_utc,
-    save_highlight_metadata, save_session_metadata, unique_highlight_path, BufferDraftNote,
+    format_timestamp, generate_session_id, now_iso_utc, save_highlight_metadata,
+    save_session_metadata, unique_highlight_path, unique_meeting_path, BufferDraftNote,
     RecordingMode, RecordingSession, SessionError, TimestampedNote,
 };
 use crate::wav_stream::{downsample_peaks, PeakAccumulator, StreamingWavWriter};
@@ -558,11 +558,20 @@ impl RecorderEngine {
             )
         };
 
+        fs::create_dir_all(&output_dir)?;
         let session_id = format!("reuniao_{}", generate_session_id());
-        let dir = output_dir.join(&session_id);
-        fs::create_dir_all(&dir)?;
+        let wav_path = unique_meeting_path(&output_dir, "wav");
+        let wav_file_name = wav_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("VoxBuffer Reunião.wav")
+            .to_string();
+        let title = wav_path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .unwrap_or("VoxBuffer Reunião")
+            .to_string();
 
-        let wav_path = dir.join("audio.wav");
         let mut writer = StreamingWavWriter::create(&wav_path, sample_rate)?;
         if !samples.is_empty() {
             writer.write_samples(&samples)?;
@@ -607,13 +616,13 @@ impl RecorderEngine {
 
         let session = RecordingSession {
             id: session_id,
-            title: default_session_title(RecordingMode::Continuous),
+            title,
             created_at: now,
             mode: RecordingMode::Continuous,
             sample_rate,
             duration_sec: writer.duration_sec(),
             trigger_offset_sec: Some(trigger_offset_sec),
-            audio_file: "audio.wav".to_string(),
+            audio_file: wav_file_name,
             saved_path: Some(wav_path.to_string_lossy().to_string()),
             waveform_peaks: Vec::new(),
             notes: initial_notes,
@@ -634,7 +643,7 @@ impl RecorderEngine {
     }
 
     /// Action 2 (Stop): Finalizes the active meeting WAV header, optionally transcodes
-    /// to compact 64 kbps mono MP3, saves `session.json`, clears the ring buffer, and returns to `Buffering`.
+    /// to compact 64 kbps mono MP3, saves metadata, clears the ring buffer, and returns to `Buffering`.
     pub fn stop_continuous(&self) -> Result<RecordingSession, EngineError> {
         let _op = self.op_lock.lock().unwrap();
 
@@ -663,7 +672,12 @@ impl RecorderEngine {
             let mp3_path = active.wav_path.with_extension("mp3");
             if transcode_wav_to_mp3(&active.wav_path, &mp3_path).is_ok() {
                 let _ = fs::remove_file(&active.wav_path);
-                session.audio_file = "audio.mp3".to_string();
+                let mp3_file_name = mp3_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("VoxBuffer Reunião.mp3")
+                    .to_string();
+                session.audio_file = mp3_file_name;
                 session.saved_path = Some(mp3_path.to_string_lossy().to_string());
             }
         }
@@ -767,7 +781,8 @@ mod tests {
         // 5. Stop Modo Reunião -> 5s MP3, marker + user note, buffer reset to 0
         let finished = engine.stop_continuous().unwrap();
         assert!((finished.duration_sec - 5.0).abs() < 1e-6);
-        assert_eq!(finished.audio_file, "audio.mp3");
+        assert!(finished.audio_file.starts_with("VoxBuffer Reunião "));
+        assert!(finished.audio_file.ends_with(".mp3"));
         assert_eq!(finished.notes.len(), 2);
         assert!(finished.notes[0].is_marker);
         assert!(!finished.notes[1].is_marker);
@@ -775,6 +790,6 @@ mod tests {
 
         let reloaded = load_session(dir.path(), &finished.id).unwrap();
         assert_eq!(reloaded.notes.len(), 2);
-        assert!(dir.path().join(&finished.id).join("audio.mp3").exists());
+        assert!(dir.path().join(&finished.audio_file).exists());
     }
 }

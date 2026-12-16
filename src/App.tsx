@@ -237,20 +237,22 @@ export const App: React.FC = () => {
 
   const effectiveView: ViewMode =
     telemetry?.state === "continuous_recording" ? "meeting" : viewMode;
-  const effectiveViewRef = useRef<ViewMode>(effectiveView);
-  effectiveViewRef.current = effectiveView;
+  const windowMode: "compact" | "settings" | "meeting" | "saved" =
+    settingsOpen && effectiveView === "compact" ? "settings" : effectiveView;
+  const windowModeRef = useRef(windowMode);
+  windowModeRef.current = windowMode;
 
   // Automatically adapt & lock desktop window size per mode
   useEffect(() => {
-    void voxApi.configureWindowMode(effectiveView);
-  }, [effectiveView]);
+    void voxApi.configureWindowMode(windowMode);
+  }, [windowMode]);
 
   // When leaving maximized/fullscreen via Windows Restore, snap cleanly to the active mode's ideal size
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     void voxApi
       .onWindowUnmaximized(() => {
-        void voxApi.configureWindowMode(effectiveViewRef.current);
+        void voxApi.configureWindowMode(windowModeRef.current);
       })
       .then((fn) => {
         cleanup = fn;

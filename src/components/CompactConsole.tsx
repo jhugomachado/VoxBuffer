@@ -248,11 +248,53 @@ export const CompactConsole: React.FC<CompactConsoleProps> = ({
             </span>
           </div>
 
-          <div className="buffer-track">
-            <div
-              className={`buffer-fill ${isPaused ? "paused" : ""}`}
-              style={{ width: `${fillPct}%` }}
-            />
+          <div
+            className={`buffer-waveform ${isPaused ? "paused" : ""}`}
+            aria-label="Gráfico de ondas de áudio em tempo real"
+            title="Ondas de áudio captadas em tempo real pelo microfone"
+          >
+            <div className="buffer-waveform-bars">
+              {(() => {
+                const BAR_COUNT = 56;
+                const src = telemetry.live_peaks ?? [];
+                const slice = src.slice(-BAR_COUNT);
+                const pad = Math.max(0, BAR_COUNT - slice.length);
+                const bars: number[] = [
+                  ...Array(pad).fill(0),
+                  ...slice,
+                ];
+                return bars.map((amp, idx) => {
+                  const clamped = isPaused ? 0 : Math.max(0, Math.min(1, amp));
+                  // Perceptual boost so normal speech peaks look lively and legible
+                  const boosted = clamped > 0 ? Math.pow(clamped, 0.65) : 0;
+                  const heightPct = isPaused
+                    ? 14
+                    : Math.round(12 + boosted * 88);
+                  const tone = isPaused
+                    ? "idle"
+                    : clamped >= 0.92
+                    ? "clip"
+                    : clamped >= 0.68
+                    ? "hot"
+                    : clamped > 0.03
+                    ? "active"
+                    : "idle";
+                  return (
+                    <span
+                      key={idx}
+                      className={`wf-bar ${tone}`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  );
+                });
+              })()}
+            </div>
+            <div className="buffer-waveform-progress">
+              <div
+                className={`buffer-fill ${isPaused ? "paused" : ""}`}
+                style={{ width: `${fillPct}%` }}
+              />
+            </div>
           </div>
 
           <div className="fraps-strip-bottom">
