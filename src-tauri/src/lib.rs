@@ -116,7 +116,7 @@ pub fn run() {
                 if window.label() == "main" {
                     let state = window.app_handle().state::<Arc<AppState>>();
                     // Always turn off mic monitoring when hiding/closing
-                    state.audio.set_monitoring(false);
+                    let _ = state.audio.set_monitoring(false);
                     let minimize = state.settings.lock().unwrap().minimize_to_tray;
                     if minimize {
                         api.prevent_close();

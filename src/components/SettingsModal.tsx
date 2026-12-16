@@ -364,9 +364,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === "hotkeys" && (
             <>
               <div className="field-help">
-                Clique em uma tecla para abrir o{" "}
-                <strong>Testador de Tecla</strong>. Você pode usar teclas únicas
-                pouco usadas (como <strong>Calculadora</strong>,{" "}
+                Clique em um atalho para escolher outra tecla. Você pode usar
+                teclas únicas pouco usadas (como <strong>Calculadora</strong>,{" "}
                 <strong>Num Lock</strong>, <strong>Pause</strong> ou{" "}
                 <strong>F1–F12</strong>) ou combinações com Ctrl/Alt.
               </div>

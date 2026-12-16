@@ -294,8 +294,18 @@ export const App: React.FC = () => {
   };
 
   const handleToggleMonitoring = async () => {
-    const next = await voxApi.setMicMonitoring(!micMonitoring);
-    setMicMonitoring(next);
+    try {
+      const next = await voxApi.setMicMonitoring(!micMonitoring);
+      setMicMonitoring(next);
+    } catch (err) {
+      setMicMonitoring(false);
+      showToast(
+        err instanceof Error
+          ? err.message
+          : "Não foi possível ativar o retorno do microfone.",
+        true
+      );
+    }
   };
 
   const handleSaveHighlight = async () => {

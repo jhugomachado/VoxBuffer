@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_opener::OpenerExt;
 use voxbuffer_core::engine::LiveAnchor;
 use voxbuffer_core::{
     delete_session, export_notes_markdown, list_sessions, load_session, save_session_metadata,
@@ -73,11 +72,16 @@ pub fn get_engine_snapshot_cmd(state: State<'_, Arc<AppState>>) -> EngineSnapsho
 }
 
 #[tauri::command]
-pub fn save_buffer_only_cmd(
+pub async fn save_buffer_only_cmd(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<RecordingSession, String> {
-    let session = state.engine.save_buffer_only().map_err(|e| e.to_string())?;
+    let engine = state.engine.clone();
+    let session = tauri::async_runtime::spawn_blocking(move || engine.save_buffer_only())
+        .await
+        .map_err(|e| format!("Falha interna ao salvar highlight: {}", e))?
+        .map_err(|e| e.to_string())?;
+
     if let Some(ref path) = session.saved_path {
         show_highlight_popup(
             &app,
@@ -91,25 +95,33 @@ pub fn save_buffer_only_cmd(
 }
 
 #[tauri::command]
-pub fn start_continuous_cmd(
+pub async fn start_continuous_cmd(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<RecordingSession, String> {
-    let session = state
-        .engine
-        .start_continuous_from_buffer()
-        .map_err(|e| e.to_string())?;
+    let engine = state.engine.clone();
+    let session =
+        tauri::async_runtime::spawn_blocking(move || engine.start_continuous_from_buffer())
+            .await
+            .map_err(|e| format!("Falha interna ao iniciar reunião: {}", e))?
+            .map_err(|e| e.to_string())?;
+
     refresh_tray_labels(&app, EngineStateKind::ContinuousRecording);
     let _ = app.emit("voxbuffer://sessions-changed", ());
     Ok(session)
 }
 
 #[tauri::command]
-pub fn stop_continuous_cmd(
+pub async fn stop_continuous_cmd(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<RecordingSession, String> {
-    let session = state.engine.stop_continuous().map_err(|e| e.to_string())?;
+    let engine = state.engine.clone();
+    let session = tauri::async_runtime::spawn_blocking(move || engine.stop_continuous())
+        .await
+        .map_err(|e| format!("Falha interna ao encerrar reunião: {}", e))?
+        .map_err(|e| e.to_string())?;
+
     refresh_tray_labels(&app, EngineStateKind::Buffering);
     let _ = app.emit("voxbuffer://sessions-changed", ());
     Ok(session)
@@ -389,9 +401,14 @@ pub fn set_key_tester_active_cmd(app: AppHandle, active: bool) {
 }
 
 #[tauri::command]
-pub fn set_mic_monitoring_cmd(state: State<'_, Arc<AppState>>, enabled: bool) -> bool {
-    state.audio.set_monitoring(enabled);
-    state.audio.is_monitoring()
+pub async fn set_mic_monitoring_cmd(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<bool, String> {
+    let audio = state.audio.clone();
+    tauri::async_runtime::spawn_blocking(move || audio.set_monitoring(enabled))
+        .await
+        .map_err(|e| format!("Erro ao alterar retorno do microfone: {}", e))?
 }
 
 #[tauri::command]
@@ -422,14 +439,9 @@ pub fn open_session_folder_cmd(
         let target =
             voxbuffer_core::session::session_dir(&output_dir, &id).map_err(|e| e.to_string())?;
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-        return app
-            .opener()
-            .open_path(target.to_string_lossy().to_string(), None::<&str>)
-            .map_err(|e| e.to_string());
+        return crate::popup::open_folder_in_explorer(&app, &target.to_string_lossy());
     }
 
     fs::create_dir_all(&output_dir).map_err(|e| e.to_string())?;
-    app.opener()
-        .open_path(output_dir.to_string_lossy().to_string(), None::<&str>)
-        .map_err(|e| e.to_string())
+    crate::popup::open_folder_in_explorer(&app, &output_dir.to_string_lossy())
 }

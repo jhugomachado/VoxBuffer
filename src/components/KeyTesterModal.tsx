@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, Keyboard, X } from "lucide-react";
-import { isTauriRuntime, voxApi } from "../services/api";
+import { voxApi } from "../services/api";
 import { KeyTestedPayload } from "../types/voxbuffer";
 import { formatHotkeyLabel, normalizeHotkeyFromEvent } from "../utils/format";
 
@@ -23,15 +23,17 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
   const [errorReason, setErrorReason] = useState<string | null>(null);
   const [pressCount, setPressCount] = useState(0);
   const [flashKey, setFlashKey] = useState(0);
+  const lastNativeTsRef = useRef(0);
 
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     void voxApi.suspendHotkeys(true);
     void voxApi.setKeyTesterActive(true);
 
-    // Native Win32 hook captures OS-intercepted keys like Calculator (VK_LAUNCH_APP2)
+    // Native Win32 hook captures OS-intercepted keys like Calculator (VK_LAUNCH_APP2) & NumLock
     void voxApi
       .onKeyTested((payload) => {
+        lastNativeTsRef.current = Date.now();
         setFlashKey((k) => k + 1);
         setPressCount((c) => c + 1);
         if (!payload.allowed) {
@@ -56,7 +58,7 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
         unlisten = fn;
       });
 
-    // Browser / WebView fallback listener (also handles Escape)
+    // WebView fallback listener (deduplicates if native Win32 hook already handled this keypress)
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.code === "Escape" &&
@@ -70,8 +72,7 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
         return;
       }
 
-      // On Windows Tauri desktop, the native Win32 hook handles all keys so we avoid double-firing
-      if (isTauriRuntime() && navigator.userAgent.includes("Windows")) {
+      if (Date.now() - lastNativeTsRef.current < 80) {
         e.preventDefault();
         return;
       }
@@ -119,7 +120,7 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
       style={{ zIndex: 140 }}
       role="dialog"
       aria-modal="true"
-      aria-label="Testador de tecla"
+      aria-label="Escolher tecla de atalho"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -128,12 +129,12 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
         <div className="modal-header">
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <Keyboard size={17} color="var(--accent-amber)" />
-            <h2>Testador de Tecla</h2>
+            <h2>Escolher tecla de atalho</h2>
           </div>
           <button
             type="button"
             className="icon-btn icon-only"
-            aria-label="Fechar testador"
+            aria-label="Fechar"
             onClick={onClose}
           >
             <X size={16} />
@@ -142,9 +143,19 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
 
         <div className="modal-body" style={{ gap: "14px" }}>
           <div style={{ fontSize: "13px", color: "var(--text-secondary)" }}>
-            Ação: <strong style={{ color: "var(--text-primary)" }}>{actionLabel}</strong>
-            <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
-              Atual: <span className="mono">{formatHotkeyLabel(currentAccelerator)}</span>
+            Ação:{" "}
+            <strong style={{ color: "var(--text-primary)" }}>
+              {actionLabel}
+            </strong>
+            <div
+              style={{
+                fontSize: "11.5px",
+                color: "var(--text-muted)",
+                marginTop: "2px",
+              }}
+            >
+              Atalho atual:{" "}
+              <span className="mono">{formatHotkeyLabel(currentAccelerator)}</span>
             </div>
           </div>
 
@@ -160,25 +171,29 @@ export const KeyTesterModal: React.FC<KeyTesterModalProps> = ({
                 <span className="key-tester-sub">
                   {errorReason
                     ? "Escolha outra tecla"
-                    : `Tecla reconhecida (${pressCount}x) — clique em Confirmar para usar`}
+                    : `Tecla detectada (${pressCount}x) — clique em Confirmar para salvar`}
                 </span>
               </>
             ) : (
               <>
                 <span className="key-tester-placeholder">
-                  Aperte qualquer tecla do seu teclado...
+                  Aperte a tecla desejada no teclado...
                 </span>
                 <span className="key-tester-sub">
-                  Você pode usar teclas únicas como <strong>Calculadora</strong>,{" "}
+                  Aceita teclas únicas como <strong>Calculadora</strong>,{" "}
                   <strong>Num Lock</strong>, <strong>Pause</strong>,{" "}
-                  <strong>Insert</strong>, <strong>F1–F12</strong> ou combinações com Ctrl/Alt.
+                  <strong>Insert</strong>, <strong>F1–F12</strong> ou combinações
+                  com Ctrl/Alt.
                 </span>
               </>
             )}
           </div>
 
           {errorReason && (
-            <div className="modal-error" style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+            <div
+              className="modal-error"
+              style={{ display: "flex", gap: "8px", alignItems: "center" }}
+            >
               <AlertCircle size={15} style={{ flexShrink: 0 }} />
               <span>{errorReason}</span>
             </div>

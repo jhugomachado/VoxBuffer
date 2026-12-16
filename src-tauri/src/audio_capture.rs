@@ -98,7 +98,10 @@ pub fn list_input_devices() -> Vec<AudioDeviceInfo> {
 
 enum CaptureCmd {
     SelectDevice(Option<String>),
-    SetMonitoring(bool),
+    SetMonitoring {
+        enabled: bool,
+        reply: Sender<Result<bool, String>>,
+    },
 }
 
 #[derive(Clone)]
@@ -123,6 +126,7 @@ impl AudioCaptureStatus {
     }
 }
 
+#[derive(Clone)]
 pub struct AudioCaptureManager {
     cmd_tx: Sender<CaptureCmd>,
     pub dsp_atomics: SharedDspAtomics,
@@ -174,9 +178,13 @@ impl AudioCaptureManager {
         let _ = self.cmd_tx.send(CaptureCmd::SelectDevice(device_id));
     }
 
-    pub fn set_monitoring(&self, enabled: bool) {
-        self.monitor_enabled.store(enabled, Ordering::Relaxed);
-        let _ = self.cmd_tx.send(CaptureCmd::SetMonitoring(enabled));
+    pub fn set_monitoring(&self, enabled: bool) -> Result<bool, String> {
+        let (tx, rx) = bounded(1);
+        self.cmd_tx
+            .send(CaptureCmd::SetMonitoring { enabled, reply: tx })
+            .map_err(|_| "Serviço de áudio indisponível.".to_string())?;
+        rx.recv_timeout(Duration::from_secs(3))
+            .map_err(|_| "Tempo esgotado ao abrir saída de áudio.".to_string())?
     }
 
     pub fn is_monitoring(&self) -> bool {
@@ -235,21 +243,25 @@ fn run_capture_loop(
                     .ok();
                 }
             }
-            Ok(CaptureCmd::SetMonitoring(enabled)) => {
+            Ok(CaptureCmd::SetMonitoring { enabled, reply }) => {
+                monitor_stream = None;
                 while monitor_rx.try_recv().is_ok() {}
                 if enabled {
+                    monitor_enabled.store(true, Ordering::Relaxed);
                     match open_monitor_output_stream(monitor_rx.clone(), dsp_atomics.clone()) {
                         Ok(stream) => {
                             monitor_stream = Some(stream);
+                            let _ = reply.send(Ok(true));
                         }
                         Err(err) => {
-                            eprintln!("[voxbuffer] Falha ao abrir retorno de áudio: {}", err);
                             monitor_enabled.store(false, Ordering::Relaxed);
                             monitor_stream = None;
+                            let _ = reply.send(Err(err));
                         }
                     }
                 } else {
-                    monitor_stream = None;
+                    monitor_enabled.store(false, Ordering::Relaxed);
+                    let _ = reply.send(Ok(false));
                 }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
