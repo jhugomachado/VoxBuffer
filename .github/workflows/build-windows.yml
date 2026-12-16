@@ -64,20 +64,15 @@ jobs:
           Get-ChildItem "release-assets"
 
       - name: Publish GitHub Release (latest)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          $tag = "latest"
-          $notes = "Build automático do VoxBuffer para Windows (x64) gerado a partir do commit $($env:GITHUB_SHA.Substring(0, 7)).`n`n- **Instalador recomendado:** `VoxBuffer_*_x64-setup.exe` (ou `.msi`)`n- **Versão portátil (sem instalar):** `VoxBuffer-portable.exe`"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: VoxBuffer Windows (Última Versão)
+          make_latest: true
+          files: release-assets/*
+          body: |
+            Build automático do VoxBuffer para Windows (x64).
 
-          $exists = $false
-          gh release view $tag 2>$null
-          if ($LASTEXITCODE -eq 0) { $exists = $true }
-
-          if (-not $exists) {
-            gh release create $tag release-assets/* --title "VoxBuffer Windows (Última Versão)" --notes $notes --latest
-          } else {
-            gh release edit $tag --title "VoxBuffer Windows (Última Versão)" --notes $notes --latest
-            gh release upload $tag release-assets/* --clobber
-          }
+            - **Instalador recomendado (`.exe`):** `VoxBuffer_*_x64-setup.exe` (instala o app, cria atalhos e configura inicialização com o Windows)
+            - **Instalador corporativo (`.msi`):** `VoxBuffer_*_x64_en-US.msi` / `pt-BR.msi`
+            - **Versão portátil (sem instalar):** `VoxBuffer-portable.exe`
