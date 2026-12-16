@@ -252,8 +252,8 @@ export const voxApi = {
         }
         await win.setMaximizable(false);
         await win.setResizable(false);
-        await win.setMinSize(new LogicalSize(475, 530));
-        await win.setSize(new LogicalSize(475, 530));
+        await win.setMinSize(new LogicalSize(475, 570));
+        await win.setSize(new LogicalSize(475, 570));
       } else if (mode === "settings") {
         if (await win.isMaximized()) {
           await win.unmaximize();

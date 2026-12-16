@@ -715,8 +715,8 @@ button {
 
 .buffer-waveform {
   position: relative;
-  height: 40px;
-  padding: 5px 6px 6px;
+  height: 68px;
+  padding: 6px 6px 8px;
   background: var(--bg-inset);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
@@ -738,10 +738,10 @@ button {
 .wf-bar {
   flex: 1;
   min-width: 2px;
-  min-height: 3px;
+  min-height: 4px;
   border-radius: 999px;
   background: var(--border-strong);
-  transition: height 75ms ease-out, background-color 120ms ease;
+  transition: height 90ms ease-out, background-color 120ms ease;
 }
 
 .wf-bar.active {
@@ -758,11 +758,17 @@ button {
 
 .wf-bar.idle {
   background: var(--border-strong);
-  opacity: 0.45;
+  opacity: 0.5;
 }
 
-.buffer-waveform.paused .wf-bar {
-  opacity: 0.25;
+.wf-bar.empty {
+  height: 4px;
+  background: var(--border-subtle);
+  opacity: 0.35;
+}
+
+.buffer-waveform.paused .wf-bar:not(.empty) {
+  opacity: 0.3;
 }
 
 .buffer-waveform-progress {
@@ -772,6 +778,17 @@ button {
   bottom: 0;
   height: 2px;
   background: transparent;
+}
+
+.buffer-waveform-axis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: -3px;
+  padding: 0 2px;
+  user-select: none;
 }
 
 .buffer-quick-controls {

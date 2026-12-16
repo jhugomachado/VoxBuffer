@@ -15,9 +15,9 @@
         "label": "main",
         "title": "VoxBuffer",
         "width": 475,
-        "height": 530,
+        "height": 570,
         "minWidth": 475,
-        "minHeight": 530,
+        "minHeight": 570,
         "resizable": false,
         "maximizable": false,
         "center": true

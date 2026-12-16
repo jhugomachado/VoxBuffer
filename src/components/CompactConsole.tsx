@@ -250,33 +250,30 @@ export const CompactConsole: React.FC<CompactConsoleProps> = ({
 
           <div
             className={`buffer-waveform ${isPaused ? "paused" : ""}`}
-            aria-label="Gráfico de ondas de áudio em tempo real"
-            title="Ondas de áudio captadas em tempo real pelo microfone"
+            aria-label="Gráfico de ondas de áudio do buffer atual"
+            title={`Mostra exatamente os últimos ${settings.buffer_minutes} min mantidos no buffer`}
           >
             <div className="buffer-waveform-bars">
               {(() => {
-                const BAR_COUNT = 56;
-                const src = telemetry.live_peaks ?? [];
-                const slice = src.slice(-BAR_COUNT);
-                const pad = Math.max(0, BAR_COUNT - slice.length);
-                const bars: number[] = [
-                  ...Array(pad).fill(0),
-                  ...slice,
-                ];
-                return bars.map((amp, idx) => {
-                  const clamped = isPaused ? 0 : Math.max(0, Math.min(1, amp));
-                  // Perceptual boost so normal speech peaks look lively and legible
-                  const boosted = clamped > 0 ? Math.pow(clamped, 0.65) : 0;
-                  const heightPct = isPaused
-                    ? 14
-                    : Math.round(12 + boosted * 88);
+                const BAR_COUNT = 72;
+                const filled = telemetry.live_peaks ?? [];
+                return Array.from({ length: BAR_COUNT }).map((_, idx) => {
+                  const isRecorded = idx < filled.length;
+                  if (!isRecorded) {
+                    return <span key={idx} className="wf-bar empty" />;
+                  }
+                  const amp = filled[idx] ?? 0;
+                  const clamped = Math.max(0, Math.min(1, amp));
+                  // Perceptual curve so speech is clear and shouts stand out visibly
+                  const boosted = clamped > 0 ? Math.pow(clamped, 0.72) : 0;
+                  const heightPct = Math.round(10 + boosted * 90);
                   const tone = isPaused
                     ? "idle"
-                    : clamped >= 0.92
+                    : clamped >= 0.88
                     ? "clip"
-                    : clamped >= 0.68
+                    : clamped >= 0.62
                     ? "hot"
-                    : clamped > 0.03
+                    : clamped > 0.025
                     ? "active"
                     : "idle";
                   return (
@@ -295,6 +292,32 @@ export const CompactConsole: React.FC<CompactConsoleProps> = ({
                 style={{ width: `${fillPct}%` }}
               />
             </div>
+          </div>
+
+          <div className="buffer-waveform-axis mono">
+            {(() => {
+              const totalMin = settings.buffer_minutes;
+              const halfMin = totalMin / 2;
+              const halfLabel = Number.isInteger(halfMin)
+                ? `${halfMin}m`
+                : `${halfMin.toFixed(1).replace(".", ",")}m`;
+              if (fillPct >= 99) {
+                return (
+                  <>
+                    <span>-{totalMin}m</span>
+                    <span>-{halfLabel}</span>
+                    <span>Agora</span>
+                  </>
+                );
+              }
+              return (
+                <>
+                  <span>Início</span>
+                  <span>{halfLabel}</span>
+                  <span>{totalMin}m</span>
+                </>
+              );
+            })()}
           </div>
 
           <div className="fraps-strip-bottom">

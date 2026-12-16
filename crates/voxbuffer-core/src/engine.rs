@@ -19,7 +19,8 @@ use crate::session::{
 };
 use crate::wav_stream::{downsample_peaks, PeakAccumulator, StreamingWavWriter};
 
-const LIVE_PEAK_HISTORY_LEN: usize = 120;
+const BUCKETS_PER_SECOND: usize = 2;
+const BUFFER_WAVEFORM_BARS: usize = 72;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -169,7 +170,25 @@ impl EngineCore {
         }
     }
 
+    fn buffer_peak_capacity(&self) -> usize {
+        (self.buffer_minutes.clamp(1, 60) as usize) * 60 * BUCKETS_PER_SECOND
+    }
+
+    fn clear_buffer_peaks(&mut self) {
+        self.live_peaks.clear();
+        self.peak_window_max = 0.0;
+        self.peak_sample_acc = 0;
+    }
+
+    fn trim_buffer_peaks(&mut self) {
+        let cap = self.buffer_peak_capacity();
+        while self.live_peaks.len() > cap {
+            self.live_peaks.pop_front();
+        }
+    }
+
     fn push_live_peaks(&mut self, samples: &[i16]) {
+        let cap = self.buffer_peak_capacity().max(1);
         for &s in samples {
             let amp = (s.saturating_abs() as f32) / 32768.0;
             if amp > self.peak_window_max {
@@ -177,7 +196,7 @@ impl EngineCore {
             }
             self.peak_sample_acc += 1;
             if self.peak_sample_acc >= self.peak_window_samples {
-                if self.live_peaks.len() >= LIVE_PEAK_HISTORY_LEN {
+                while self.live_peaks.len() >= cap {
                     self.live_peaks.pop_front();
                 }
                 self.live_peaks.push_back(self.peak_window_max.clamp(0.0, 1.0));
@@ -185,6 +204,56 @@ impl EngineCore {
                 self.peak_sample_acc = 0;
             }
         }
+    }
+
+    /// Projects the entire ring-buffer peak history onto `BUFFER_WAVEFORM_BARS` exact timeline slots.
+    /// When the buffer is partially filled, returns only the filled prefix of bars (left-to-right);
+    /// once full, returns all `BUFFER_WAVEFORM_BARS` bars sliding left as old audio expires.
+    fn buffer_waveform_bars(&self) -> Vec<f32> {
+        let cap = self.buffer_peak_capacity().max(1);
+        let stored_len = self.live_peaks.len().min(cap);
+        let has_partial = self.peak_sample_acc > 0;
+        let total_buckets = if has_partial && stored_len < cap {
+            stored_len + 1
+        } else {
+            stored_len
+        };
+        if total_buckets == 0 {
+            return Vec::new();
+        }
+
+        let bucket_at = |idx: usize| -> f32 {
+            if idx < stored_len {
+                let v = self.live_peaks[idx];
+                if has_partial && stored_len == cap && idx == stored_len - 1 {
+                    v.max(self.peak_window_max.clamp(0.0, 1.0))
+                } else {
+                    v
+                }
+            } else {
+                self.peak_window_max.clamp(0.0, 1.0)
+            }
+        };
+
+        let mut bars = Vec::with_capacity(BUFFER_WAVEFORM_BARS);
+        for i in 0..BUFFER_WAVEFORM_BARS {
+            let start = (i * cap) / BUFFER_WAVEFORM_BARS;
+            if start >= total_buckets {
+                break;
+            }
+            let end = (((i + 1) * cap) / BUFFER_WAVEFORM_BARS)
+                .max(start + 1)
+                .min(total_buckets);
+            let mut max_amp = 0.0_f32;
+            for b in start..end {
+                let a = bucket_at(b);
+                if a > max_amp {
+                    max_amp = a;
+                }
+            }
+            bars.push(max_amp);
+        }
+        bars
     }
 }
 
@@ -203,18 +272,20 @@ pub struct RecorderEngine {
 impl RecorderEngine {
     pub fn new(settings: &AppSettings, initial_sample_rate: u32) -> Self {
         let sr = initial_sample_rate.max(8_000);
-        let cap_samples = (settings.buffer_minutes.clamp(1, 60) as usize) * 60 * (sr as usize);
-        let peak_window_samples = (sr as usize / 20).max(1);
+        let buf_min = settings.buffer_minutes.clamp(1, 60);
+        let cap_samples = (buf_min as usize) * 60 * (sr as usize);
+        let peak_window_samples = (sr as usize / BUCKETS_PER_SECOND).max(1);
+        let peak_cap = (buf_min as usize) * 60 * BUCKETS_PER_SECOND;
 
         let core = Arc::new(Mutex::new(EngineCore {
             state: InternalState::Buffering,
             ring_buffer: AudioRingBuffer::new(cap_samples),
             sample_rate: sr,
-            buffer_minutes: settings.buffer_minutes.clamp(1, 60),
+            buffer_minutes: buf_min,
             audio_format: settings.audio_format,
             output_dir: settings.output_dir.clone(),
             draft_notes: Vec::new(),
-            live_peaks: VecDeque::with_capacity(LIVE_PEAK_HISTORY_LEN),
+            live_peaks: VecDeque::with_capacity(peak_cap.min(7200)),
             peak_window_max: 0.0,
             peak_window_samples,
             peak_sample_acc: 0,
@@ -283,9 +354,8 @@ impl RecorderEngine {
             let new_cap = (core.buffer_minutes as usize) * 60 * (sr as usize);
             core.ring_buffer.clear();
             core.ring_buffer.resize(new_cap);
-            core.peak_window_samples = (sr as usize / 20).max(1);
-            core.peak_sample_acc = 0;
-            core.peak_window_max = 0.0;
+            core.peak_window_samples = (sr as usize / BUCKETS_PER_SECOND).max(1);
+            core.clear_buffer_peaks();
         }
     }
 
@@ -299,6 +369,7 @@ impl RecorderEngine {
             core.buffer_minutes = new_minutes;
             let new_cap = (new_minutes as usize) * 60 * (core.sample_rate as usize);
             core.ring_buffer.resize(new_cap);
+            core.trim_buffer_peaks();
         }
     }
 
@@ -481,6 +552,7 @@ impl RecorderEngine {
             let out_dir = core.output_dir.clone();
             let fmt = core.audio_format;
             core.ring_buffer.clear();
+            core.clear_buffer_peaks();
             core.draft_notes.clear();
             (samples, sr, out_dir, fmt)
         };
@@ -653,6 +725,7 @@ impl RecorderEngine {
             match prev {
                 InternalState::Continuous(active) => {
                     core.ring_buffer.clear();
+                    core.clear_buffer_peaks();
                     core.draft_notes.clear();
                     active
                 }
@@ -702,7 +775,7 @@ impl RecorderEngine {
             total_samples_written: core.ring_buffer.total_samples_written(),
             active_session,
             draft_notes: Vec::new(),
-            live_peaks: core.live_peaks.iter().copied().collect(),
+            live_peaks: core.buffer_waveform_bars(),
             meter: core.last_meter,
         }
     }
@@ -721,7 +794,7 @@ impl RecorderEngine {
             continuous_elapsed_sec: core.continuous_elapsed_sec(),
             total_samples_written: core.ring_buffer.total_samples_written(),
             meter: core.last_meter,
-            live_peaks: core.live_peaks.iter().copied().collect(),
+            live_peaks: core.buffer_waveform_bars(),
             mic_error,
             active_device_name,
         }
@@ -791,5 +864,54 @@ mod tests {
         let reloaded = load_session(dir.path(), &finished.id).unwrap();
         assert_eq!(reloaded.notes.len(), 2);
         assert!(dir.path().join(&finished.audio_file).exists());
+    }
+
+    #[test]
+    fn buffer_waveform_tracks_midpoint_peak_and_expires_old_peaks() {
+        let dir = tempdir().unwrap();
+        let mut settings = AppSettings::with_default_output_dir(dir.path().to_path_buf());
+        settings.buffer_minutes = 1; // 60 seconds total
+        let sr = 8_000_u32;
+        let engine = RecorderEngine::new(&settings, sr);
+        let meter = MeterReadings::default();
+
+        let quiet_sec = vec![200_i16; sr as usize];
+        let shout_sec = vec![30_000_i16; sr as usize];
+
+        // 29s quiet + 1s shout at midpoint + 30s quiet = full 60s buffer
+        for _ in 0..29 {
+            engine.process_pcm_chunk(&quiet_sec, meter);
+        }
+        engine.process_pcm_chunk(&shout_sec, meter);
+        for _ in 0..30 {
+            engine.process_pcm_chunk(&quiet_sec, meter);
+        }
+
+        let bars = engine.snapshot().live_peaks;
+        assert_eq!(bars.len(), BUFFER_WAVEFORM_BARS);
+        let (peak_idx, peak_val) = bars
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .unwrap();
+        assert!(*peak_val > 0.85, "expected shout peak > 0.85, got {}", peak_val);
+        // Shout occurred 30s ago in a 60s buffer -> right around the middle (bar 34..37)
+        assert!(
+            (33..=38).contains(&peak_idx),
+            "expected shout near midpoint, got bar {}",
+            peak_idx
+        );
+
+        // Push 35 more seconds of quiet -> shout has left the 60s buffer
+        for _ in 0..35 {
+            engine.process_pcm_chunk(&quiet_sec, meter);
+        }
+        let after = engine.snapshot().live_peaks;
+        let max_after = after.iter().copied().fold(0.0_f32, f32::max);
+        assert!(
+            max_after < 0.05,
+            "expected expired shout to vanish from buffer waveform, got {}",
+            max_after
+        );
     }
 }
