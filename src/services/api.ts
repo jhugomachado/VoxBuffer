@@ -240,17 +240,52 @@ export const voxApi = {
     });
   },
 
-  async resizeWindow(width: number, height: number): Promise<void> {
+  async configureWindowMode(
+    mode: "compact" | "meeting" | "saved"
+  ): Promise<void> {
     if (!isTauriRuntime()) return;
     try {
       const win = getCurrentWindow();
-      const maximized = await win.isMaximized();
-      if (!maximized) {
-        await win.setSize(new LogicalSize(width, height));
+      if (mode === "compact") {
+        if (await win.isMaximized()) {
+          await win.unmaximize();
+        }
+        await win.setMaximizable(false);
+        await win.setResizable(false);
+        await win.setMinSize(new LogicalSize(475, 495));
+        await win.setSize(new LogicalSize(475, 495));
+      } else if (mode === "meeting") {
+        await win.setResizable(true);
+        await win.setMaximizable(true);
+        await win.setMinSize(new LogicalSize(680, 480));
+        if (!(await win.isMaximized())) {
+          await win.setSize(new LogicalSize(820, 600));
+        }
+      } else {
+        await win.setResizable(true);
+        await win.setMaximizable(true);
+        await win.setMinSize(new LogicalSize(760, 520));
+        if (!(await win.isMaximized())) {
+          await win.setSize(new LogicalSize(900, 620));
+        }
       }
     } catch {
       // Ignore resize errors on restricted environments
     }
+  },
+
+  async onWindowUnmaximized(cb: () => void): Promise<() => void> {
+    if (!isTauriRuntime()) return () => {};
+    const win = getCurrentWindow();
+    let wasMaximized = await win.isMaximized().catch(() => false);
+    const unlisten = await win.onResized(async () => {
+      const nowMaximized = await win.isMaximized().catch(() => false);
+      if (wasMaximized && !nowMaximized) {
+        cb();
+      }
+      wasMaximized = nowMaximized;
+    });
+    return unlisten;
   },
 
   async closeCurrentWindow(): Promise<void> {

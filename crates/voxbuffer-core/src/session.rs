@@ -87,21 +87,26 @@ fn hidden_highlight_meta_path(output_dir: &Path, session_id: &str) -> Result<Pat
 }
 
 /// Builds a clean, Windows-safe filename directly in `output_dir`:
-/// `VoxBuffer Highlight DD-MM-YYYY HHhMMmSSs.wav`
-pub fn unique_highlight_wav_path(output_dir: &Path) -> PathBuf {
+/// `VoxBuffer Highlight DD-MM-YYYY HHhMMmSSs.<ext>`
+pub fn unique_highlight_path(output_dir: &Path, ext: &str) -> PathBuf {
     let stamp = Local::now().format("%d-%m-%Y %Hh%Mm%Ss");
     let base = format!("VoxBuffer Highlight {}", stamp);
-    let candidate = output_dir.join(format!("{}.wav", base));
+    let candidate = output_dir.join(format!("{}.{}", base, ext));
     if !candidate.exists() {
         return candidate;
     }
     for i in 2..=999 {
-        let next = output_dir.join(format!("{} ({}).wav", base, i));
+        let next = output_dir.join(format!("{} ({}).{}", base, i, ext));
         if !next.exists() {
             return next;
         }
     }
-    output_dir.join(format!("{} {}.wav", base, &uuid::Uuid::new_v4().simple().to_string()[..4]))
+    output_dir.join(format!(
+        "{} {}.{}",
+        base,
+        &uuid::Uuid::new_v4().simple().to_string()[..4],
+        ext
+    ))
 }
 
 pub fn resolve_session_audio_path(

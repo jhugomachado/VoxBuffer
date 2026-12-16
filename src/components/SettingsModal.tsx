@@ -327,6 +327,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               <div className="field-group">
+                <label className="field-label" htmlFor="cfg-audio-format">
+                  Formato do arquivo de áudio
+                </label>
+                <select
+                  id="cfg-audio-format"
+                  className="field-select"
+                  value={draft.audio_format}
+                  onChange={(e) =>
+                    setDraft((p) => ({
+                      ...p,
+                      audio_format: e.target.value === "wav" ? "wav" : "mp3",
+                    }))
+                  }
+                >
+                  <option value="mp3">
+                    MP3 — Leve e ideal para IAs (~0,5 MB/min · Recomendado)
+                  </option>
+                  <option value="wav">
+                    WAV — Sem compressão (~5,5 MB/min)
+                  </option>
+                </select>
+                <span className="field-help">
+                  MP3 64 kbps mono mantém a voz nítida, ocupa 12× menos espaço e
+                  funciona em todas as IAs (Gemini, Antigravity, ChatGPT) e no Windows.
+                </span>
+              </div>
+
+              <div className="field-group">
                 <label className="field-label" htmlFor="cfg-output-dir">
                   Pasta onde salvar os arquivos
                 </label>

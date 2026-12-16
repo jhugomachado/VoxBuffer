@@ -10,12 +10,15 @@ export type HotkeyAction =
 
 export type ThemeMode = "dark" | "light";
 
+export type AudioFormat = "mp3" | "wav";
+
 export interface AppSettings {
   buffer_minutes: number;
   selected_device_id: string | null;
   gain_db: number;
   soft_limiter: boolean;
   high_pass_filter: boolean;
+  audio_format: AudioFormat;
   output_dir: string;
   hotkeys: Record<HotkeyAction, string>;
   minimize_to_tray: boolean;

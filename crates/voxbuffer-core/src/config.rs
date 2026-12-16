@@ -19,6 +19,19 @@ pub enum SettingsError {
     Json(#[from] serde_json::Error),
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioFormat {
+    Mp3,
+    Wav,
+}
+
+impl Default for AudioFormat {
+    fn default() -> Self {
+        AudioFormat::Mp3
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppSettings {
@@ -27,6 +40,7 @@ pub struct AppSettings {
     pub gain_db: f32,
     pub soft_limiter: bool,
     pub high_pass_filter: bool,
+    pub audio_format: AudioFormat,
     pub output_dir: PathBuf,
     pub hotkeys: HashMap<HotkeyAction, String>,
     pub minimize_to_tray: bool,
@@ -41,8 +55,9 @@ impl Default for AppSettings {
             buffer_minutes: 5,
             selected_device_id: None,
             gain_db: 6.0,
-            soft_limiter: true,
-            high_pass_filter: true,
+            soft_limiter: false,
+            high_pass_filter: false,
+            audio_format: AudioFormat::Mp3,
             output_dir: PathBuf::from("VoxBuffer"),
             hotkeys: default_hotkeys(),
             minimize_to_tray: true,

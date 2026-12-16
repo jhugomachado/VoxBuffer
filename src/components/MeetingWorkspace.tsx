@@ -14,16 +14,22 @@ import {
   LiveAnchor,
   TelemetryPayload,
 } from "../types/voxbuffer";
-import { describeSignalLevel, formatClock } from "../utils/format";
+import {
+  describeSignalLevel,
+  formatClock,
+  formatMicVolumeLabel,
+} from "../utils/format";
 
 interface MeetingWorkspaceProps {
   snapshot: EngineSnapshot;
   telemetry: TelemetryPayload;
+  gainDb: number;
   micMonitoring: boolean;
   busyAction: boolean;
   quickNoteTrigger: { seq: number; anchor: LiveAnchor } | null;
   onStopMeeting: () => void;
   onRenameMeeting: (title: string) => void;
+  onChangeGain: (gainDb: number) => void;
   onAddNote: (text: string, targetElapsedSec: number) => Promise<void>;
   onUpdateNote: (noteId: string, text: string) => Promise<void>;
   onDeleteNote: (noteId: string) => Promise<void>;
@@ -33,11 +39,13 @@ interface MeetingWorkspaceProps {
 export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
   snapshot,
   telemetry,
+  gainDb,
   micMonitoring,
   busyAction,
   quickNoteTrigger,
   onStopMeeting,
   onRenameMeeting,
+  onChangeGain,
   onAddNote,
   onUpdateNote,
   onDeleteNote,
@@ -164,6 +172,33 @@ export const MeetingWorkspace: React.FC<MeetingWorkspaceProps> = ({
         </div>
 
         <div className="meeting-topbar-right">
+          <div
+            className="gain-inline"
+            style={{ padding: "3px 8px", gap: "6px" }}
+            title="Volume do microfone durante a reunião"
+          >
+            <span className="gain-inline-label" style={{ fontSize: "10.5px" }}>
+              Vol
+            </span>
+            <input
+              type="range"
+              className="gain-slider"
+              style={{ width: "74px" }}
+              aria-label="Volume do microfone"
+              min={-12}
+              max={30}
+              step={0.5}
+              value={gainDb}
+              onChange={(e) => onChangeGain(parseFloat(e.target.value))}
+            />
+            <span
+              className="mono"
+              style={{ fontSize: "11px", minWidth: "42px", textAlign: "right" }}
+            >
+              {formatMicVolumeLabel(gainDb)}
+            </span>
+          </div>
+
           <span className={`signal-tag ${signal.tone}`} title="Nível do microfone">
             {signal.label}
           </span>

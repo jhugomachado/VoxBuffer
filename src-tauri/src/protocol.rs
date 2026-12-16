@@ -49,6 +49,16 @@ pub fn handle_voxaudio_request(
             .unwrap();
     };
 
+    let content_type = match wav_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mp3") => "audio/mpeg",
+        _ => "audio/wav",
+    };
+
     let Ok(meta) = fs::metadata(&wav_path) else {
         return Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -74,19 +84,17 @@ pub fn handle_voxaudio_request(
             if request.method() == "HEAD" {
                 return Response::builder()
                     .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "audio/wav")
+                    .header(header::CONTENT_TYPE, content_type)
                     .header(header::ACCEPT_RANGES, "bytes")
                     .header(header::CONTENT_LENGTH, total_len.to_string())
                     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .body(Vec::new())
                     .unwrap();
             }
-            // Limit full responses for huge WAVs? If no Range header was sent, read full file
-            // (browser HTML5 audio normally sends Range: bytes=0-).
             match read_file_range(&wav_path, start, end) {
                 Ok(bytes) => Response::builder()
                     .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, "audio/wav")
+                    .header(header::CONTENT_TYPE, content_type)
                     .header(header::ACCEPT_RANGES, "bytes")
                     .header(header::CONTENT_LENGTH, bytes.len().to_string())
                     .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
@@ -103,7 +111,7 @@ pub fn handle_voxaudio_request(
             if request.method() == "HEAD" {
                 return Response::builder()
                     .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_TYPE, "audio/wav")
+                    .header(header::CONTENT_TYPE, content_type)
                     .header(header::ACCEPT_RANGES, "bytes")
                     .header(
                         header::CONTENT_RANGE,
@@ -117,7 +125,7 @@ pub fn handle_voxaudio_request(
             match read_file_range(&wav_path, start, end) {
                 Ok(bytes) => Response::builder()
                     .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_TYPE, "audio/wav")
+                    .header(header::CONTENT_TYPE, content_type)
                     .header(header::ACCEPT_RANGES, "bytes")
                     .header(
                         header::CONTENT_RANGE,

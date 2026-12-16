@@ -235,16 +235,30 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings]);
 
-  // Automatically adapt desktop window size between Fraps compact, Modo Reunião, and Salvos
+  const effectiveView: ViewMode =
+    telemetry?.state === "continuous_recording" ? "meeting" : viewMode;
+  const effectiveViewRef = useRef<ViewMode>(effectiveView);
+  effectiveViewRef.current = effectiveView;
+
+  // Automatically adapt & lock desktop window size per mode
   useEffect(() => {
-    if (viewMode === "compact") {
-      void voxApi.resizeWindow(450, 360);
-    } else if (viewMode === "meeting") {
-      void voxApi.resizeWindow(780, 580);
-    } else if (viewMode === "saved") {
-      void voxApi.resizeWindow(880, 600);
-    }
-  }, [viewMode]);
+    void voxApi.configureWindowMode(effectiveView);
+  }, [effectiveView]);
+
+  // When leaving maximized/fullscreen via Windows Restore, snap cleanly to the active mode's ideal size
+  useEffect(() => {
+    let cleanup: (() => void) | null = null;
+    void voxApi
+      .onWindowUnmaximized(() => {
+        void voxApi.configureWindowMode(effectiveViewRef.current);
+      })
+      .then((fn) => {
+        cleanup = fn;
+      });
+    return () => {
+      cleanup?.();
+    };
+  }, []);
 
   const handleCheckUpdate = useCallback(async () => {
     const res = await voxApi.checkForAppUpdate();
@@ -378,9 +392,6 @@ export const App: React.FC = () => {
     );
   }
 
-  const effectiveView: ViewMode =
-    telemetry.state === "continuous_recording" ? "meeting" : viewMode;
-
   return (
     <div className="app-shell">
       {effectiveView === "compact" && (
@@ -433,12 +444,18 @@ export const App: React.FC = () => {
         <MeetingWorkspace
           snapshot={snapshot}
           telemetry={telemetry}
+          gainDb={settings.gain_db}
           micMonitoring={micMonitoring}
           busyAction={busyAction}
           quickNoteTrigger={quickNoteTrigger}
           onStopMeeting={() => void handleStopMeeting()}
           onRenameMeeting={(title) => {
             void voxApi.renameActiveSession(title).then(setSnapshot);
+          }}
+          onChangeGain={(gainDb) => {
+            const next = { ...settings, gain_db: gainDb };
+            setSettings(next);
+            void voxApi.updateSettings(next);
           }}
           onAddNote={async (text, targetElapsedSec) => {
             const next = await voxApi.addLiveNote(

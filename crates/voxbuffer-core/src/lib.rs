@@ -2,12 +2,13 @@ pub mod config;
 pub mod dsp;
 pub mod engine;
 pub mod hotkeys;
+pub mod mp3_export;
 pub mod range_stream;
 pub mod ring_buffer;
 pub mod session;
 pub mod wav_stream;
 
-pub use config::{AppSettings, SettingsError};
+pub use config::{AppSettings, AudioFormat, SettingsError};
 pub use dsp::{AudioProcessor, DspConfig, MeterReadings};
 pub use engine::{
     ActionFeedback, ActionKind, DraftNoteStatus, EngineSnapshot, EngineStateKind, RecorderEngine,
