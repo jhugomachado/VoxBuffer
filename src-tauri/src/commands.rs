@@ -331,6 +331,16 @@ pub fn update_settings_cmd(
         }
     }
 
+    if new_settings.auto_start != prev.auto_start {
+        use tauri_plugin_autostart::ManagerExt;
+        let autolaunch = app.autolaunch();
+        if new_settings.auto_start {
+            let _ = autolaunch.enable();
+        } else {
+            let _ = autolaunch.disable();
+        }
+    }
+
     let _ = app.emit("voxbuffer://settings-changed", &new_settings);
     Ok(new_settings)
 }

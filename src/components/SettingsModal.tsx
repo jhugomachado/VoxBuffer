@@ -319,6 +319,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="toggle-row">
                 <div>
                   <div className="field-label">
+                    Iniciar junto com o Windows
+                  </div>
+                  <div className="field-help">
+                    Abre o VoxBuffer automaticamente ao ligar o PC, já em
+                    segundo plano na bandeja com o buffer ativo.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.auto_start}
+                  className={`switch ${draft.auto_start ? "checked" : ""}`}
+                  onClick={() =>
+                    setDraft((p) => ({
+                      ...p,
+                      auto_start: !p.auto_start,
+                    }))
+                  }
+                />
+              </div>
+
+              <div className="toggle-row">
+                <div>
+                  <div className="field-label">
                     Minimizar para a bandeja ao fechar
                   </div>
                   <div className="field-help">

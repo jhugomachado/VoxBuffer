@@ -48,6 +48,10 @@ pub fn run() {
     let engine = RecorderEngine::new(&settings, 48_000);
 
     let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
@@ -58,6 +62,22 @@ pub fn run() {
 
     builder
         .setup(move |app| {
+            use tauri_plugin_autostart::ManagerExt;
+            let autolaunch = app.autolaunch();
+            if settings_for_setup.auto_start {
+                let _ = autolaunch.enable();
+            } else {
+                let _ = autolaunch.disable();
+            }
+
+            if settings_for_setup.minimize_to_tray
+                && std::env::args().any(|arg| arg == "--minimized")
+            {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
             let audio = AudioCaptureManager::start(
                 app.handle().clone(),
                 engine_for_setup.clone(),

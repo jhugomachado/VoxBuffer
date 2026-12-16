@@ -19,6 +19,7 @@ export interface AppSettings {
   output_dir: string;
   hotkeys: Record<HotkeyAction, string>;
   minimize_to_tray: boolean;
+  auto_start: boolean;
   sound_feedback: boolean;
   theme: ThemeMode;
 }

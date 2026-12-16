@@ -155,6 +155,7 @@ class MockVoxBufferBackend {
       output_dir: "C:\\Users\\Usuario\\Music\\VoxBuffer",
       hotkeys: { ...DEFAULT_HOTKEYS },
       minimize_to_tray: true,
+      auto_start: true,
       sound_feedback: true,
       theme: "dark",
     };

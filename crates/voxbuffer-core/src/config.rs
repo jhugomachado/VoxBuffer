@@ -30,6 +30,7 @@ pub struct AppSettings {
     pub output_dir: PathBuf,
     pub hotkeys: HashMap<HotkeyAction, String>,
     pub minimize_to_tray: bool,
+    pub auto_start: bool,
     pub sound_feedback: bool,
     pub theme: String,
 }
@@ -45,6 +46,7 @@ impl Default for AppSettings {
             output_dir: PathBuf::from("VoxBuffer"),
             hotkeys: default_hotkeys(),
             minimize_to_tray: true,
+            auto_start: true,
             sound_feedback: true,
             theme: "dark".to_string(),
         }
