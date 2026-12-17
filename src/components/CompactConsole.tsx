@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import {
   AlertTriangle,
   BookmarkCheck,
@@ -90,6 +90,78 @@ export const CompactConsole: React.FC<CompactConsoleProps> = ({
   const activeSegments = Math.round(
     Math.max(0, Math.min(16, ((telemetry.meter.peak_db + 48) / 48) * 16))
   );
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    const cssWidth = canvas.clientWidth || 420;
+    const cssHeight = canvas.clientHeight || 68;
+    const targetW = Math.round(cssWidth * dpr);
+    const targetH = Math.round(cssHeight * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssWidth, cssHeight);
+
+    const isLight = settings.theme === "light";
+    const baselineColor = isLight
+      ? "rgba(75, 85, 99, 0.45)"
+      : "rgba(130, 142, 158, 0.52)";
+    const waveColor = isPaused
+      ? isLight
+        ? "rgba(107, 114, 128, 0.35)"
+        : "rgba(130, 142, 158, 0.35)"
+      : isLight
+      ? "rgba(55, 65, 81, 0.85)"
+      : "rgba(148, 160, 176, 0.88)";
+    const cursorColor = isLight
+      ? "rgba(17, 24, 39, 0.7)"
+      : "rgba(241, 245, 249, 0.85)";
+
+    const midY = cssHeight / 2;
+    const maxHalfH = Math.max(4, midY - 5);
+
+    // Continuous center baseline across the full buffer width (like SavedRecordingsView)
+    ctx.fillStyle = baselineColor;
+    ctx.fillRect(0, Math.round(midY - 1), cssWidth, 2);
+
+    const TOTAL_COLS = 420;
+    const peaks = telemetry.live_peaks ?? [];
+    const colCount = Math.min(peaks.length, TOTAL_COLS);
+
+    if (colCount > 0) {
+      ctx.fillStyle = waveColor;
+      const stepX = cssWidth / TOTAL_COLS;
+      const barW = Math.max(1, stepX * 0.82);
+
+      for (let i = 0; i < colCount; i++) {
+        const amp = Math.max(0, Math.min(1, peaks[i] ?? 0));
+        if (amp < 0.004) continue;
+        const halfH = Math.max(1, amp * maxHalfH);
+        const x = i * stepX;
+        ctx.fillRect(x, midY - halfH, barW, halfH * 2);
+      }
+
+      // Subtle vertical recording cursor while filling up
+      if (colCount < TOTAL_COLS && !isPaused) {
+        const cursorX = Math.min(cssWidth - 1.5, colCount * stepX);
+        ctx.fillStyle = cursorColor;
+        ctx.fillRect(cursorX, 4, 1.5, cssHeight - 8);
+      }
+    }
+
+    ctx.restore();
+  }, [telemetry.live_peaks, isPaused, settings.theme]);
 
   return (
     <div className="fraps-shell">
@@ -253,45 +325,7 @@ export const CompactConsole: React.FC<CompactConsoleProps> = ({
             aria-label="Gráfico de ondas de áudio do buffer atual"
             title={`Mostra exatamente os últimos ${settings.buffer_minutes} min mantidos no buffer`}
           >
-            <div className="buffer-waveform-bars">
-              {(() => {
-                const BAR_COUNT = 72;
-                const filled = telemetry.live_peaks ?? [];
-                return Array.from({ length: BAR_COUNT }).map((_, idx) => {
-                  const isRecorded = idx < filled.length;
-                  if (!isRecorded) {
-                    return <span key={idx} className="wf-bar empty" />;
-                  }
-                  const amp = filled[idx] ?? 0;
-                  const clamped = Math.max(0, Math.min(1, amp));
-                  // Perceptual curve so speech is clear and shouts stand out visibly
-                  const boosted = clamped > 0 ? Math.pow(clamped, 0.72) : 0;
-                  const heightPct = Math.round(10 + boosted * 90);
-                  const tone = isPaused
-                    ? "idle"
-                    : clamped >= 0.88
-                    ? "clip"
-                    : clamped >= 0.62
-                    ? "hot"
-                    : clamped > 0.025
-                    ? "active"
-                    : "idle";
-                  return (
-                    <span
-                      key={idx}
-                      className={`wf-bar ${tone}`}
-                      style={{ height: `${heightPct}%` }}
-                    />
-                  );
-                });
-              })()}
-            </div>
-            <div className="buffer-waveform-progress">
-              <div
-                className={`buffer-fill ${isPaused ? "paused" : ""}`}
-                style={{ width: `${fillPct}%` }}
-              />
-            </div>
+            <canvas ref={canvasRef} className="buffer-waveform-canvas" />
           </div>
 
           <div className="buffer-waveform-axis mono">

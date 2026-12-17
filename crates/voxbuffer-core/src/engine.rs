@@ -19,8 +19,8 @@ use crate::session::{
 };
 use crate::wav_stream::{downsample_peaks, PeakAccumulator, StreamingWavWriter};
 
-const BUCKETS_PER_SECOND: usize = 2;
-const BUFFER_WAVEFORM_BARS: usize = 72;
+const BUCKETS_PER_SECOND: usize = 4;
+const BUFFER_WAVEFORM_BARS: usize = 420;
 
 #[derive(Debug, Error)]
 pub enum EngineError {
@@ -895,10 +895,10 @@ mod tests {
             .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
             .unwrap();
         assert!(*peak_val > 0.85, "expected shout peak > 0.85, got {}", peak_val);
-        // Shout occurred 30s ago in a 60s buffer -> right around the middle (bar 34..37)
+        // Shout occurred 30s ago in a 60s buffer -> right around the middle (col 200..220 of 420)
         assert!(
-            (33..=38).contains(&peak_idx),
-            "expected shout near midpoint, got bar {}",
+            (198..=222).contains(&peak_idx),
+            "expected shout near midpoint, got col {}",
             peak_idx
         );
 

@@ -153,6 +153,7 @@ class MockVoxBufferBackend {
       gain_db: 6.0,
       soft_limiter: false,
       high_pass_filter: false,
+      voice_enhance: false,
       audio_format: "mp3",
       output_dir: "C:\\Users\\Usuario\\Music\\VoxBuffer",
       hotkeys: { ...DEFAULT_HOTKEYS },

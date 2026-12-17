@@ -18,6 +18,7 @@ export interface AppSettings {
   gain_db: number;
   soft_limiter: boolean;
   high_pass_filter: boolean;
+  voice_enhance: boolean;
   audio_format: AudioFormat;
   output_dir: string;
   hotkeys: Record<HotkeyAction, string>;

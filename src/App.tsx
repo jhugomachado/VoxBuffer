@@ -542,6 +542,11 @@ export const App: React.FC = () => {
             setSettings(next);
             void voxApi.updateSettings(next);
           }}
+          onLiveVoiceEnhancePreview={(enabled) => {
+            const next = { ...settings, voice_enhance: enabled };
+            setSettings(next);
+            void voxApi.updateSettings(next);
+          }}
           onCheckUpdate={handleCheckUpdate}
           onInstallUpdate={() => void handleInstallUpdate()}
           onSave={applyUpdatedSettings}

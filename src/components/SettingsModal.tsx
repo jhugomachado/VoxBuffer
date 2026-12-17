@@ -35,6 +35,7 @@ interface SettingsModalProps {
   installingUpdate: boolean;
   onToggleMonitoring: () => void;
   onLiveGainPreview: (gainDb: number) => void;
+  onLiveVoiceEnhancePreview: (enabled: boolean) => void;
   onCheckUpdate: () => Promise<{ available: boolean; version?: string }>;
   onInstallUpdate: () => void;
   onSave: (next: AppSettings) => Promise<void>;
@@ -60,6 +61,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   installingUpdate,
   onToggleMonitoring,
   onLiveGainPreview,
+  onLiveVoiceEnhancePreview,
   onCheckUpdate,
   onInstallUpdate,
   onSave,
@@ -259,6 +261,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span className="field-help">
                   Aumente se as pessoas na sala estiverem longe do notebook.
                 </span>
+              </div>
+
+              <div className="toggle-row">
+                <div>
+                  <div className="field-label">Melhorar voz (IA)</div>
+                  <div className="field-help">
+                    Limpa ruídos de fundo com IA local, nivela automaticamente
+                    quem está longe do microfone e realça a clareza da voz.
+                    Teste ao vivo usando o botão <strong>Ouvir</strong> acima.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.voice_enhance}
+                  className={`switch ${draft.voice_enhance ? "checked" : ""}`}
+                  onClick={() => {
+                    const nextVal = !draft.voice_enhance;
+                    setDraft((p) => ({ ...p, voice_enhance: nextVal }));
+                    onLiveVoiceEnhancePreview(nextVal);
+                  }}
+                />
               </div>
 
               <div className="toggle-row">

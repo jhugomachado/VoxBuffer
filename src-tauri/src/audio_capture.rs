@@ -26,6 +26,7 @@ pub struct SharedDspAtomics {
     gain_centi_db: Arc<AtomicI32>,
     soft_limiter: Arc<AtomicBool>,
     high_pass: Arc<AtomicBool>,
+    voice_enhance: Arc<AtomicBool>,
     sample_rate: Arc<AtomicU32>,
 }
 
@@ -35,6 +36,7 @@ impl SharedDspAtomics {
             gain_centi_db: Arc::new(AtomicI32::new((settings.gain_db * 100.0).round() as i32)),
             soft_limiter: Arc::new(AtomicBool::new(settings.soft_limiter)),
             high_pass: Arc::new(AtomicBool::new(settings.high_pass_filter)),
+            voice_enhance: Arc::new(AtomicBool::new(settings.voice_enhance)),
             sample_rate: Arc::new(AtomicU32::new(48_000)),
         }
     }
@@ -48,6 +50,8 @@ impl SharedDspAtomics {
             .store(settings.soft_limiter, Ordering::Relaxed);
         self.high_pass
             .store(settings.high_pass_filter, Ordering::Relaxed);
+        self.voice_enhance
+            .store(settings.voice_enhance, Ordering::Relaxed);
     }
 
     pub fn set_sample_rate(&self, sample_rate: u32) {
@@ -59,6 +63,7 @@ impl SharedDspAtomics {
             gain_db: (self.gain_centi_db.load(Ordering::Relaxed) as f32) / 100.0,
             soft_limiter: self.soft_limiter.load(Ordering::Relaxed),
             high_pass_enabled: self.high_pass.load(Ordering::Relaxed),
+            voice_enhance: self.voice_enhance.load(Ordering::Relaxed),
             sample_rate: self.sample_rate.load(Ordering::Relaxed).max(8_000),
         }
     }
